@@ -12272,15 +12272,13 @@ secret = "b-secret"
 
     #[tokio::test]
     async fn an_encrypted_subscription_asks_for_its_key_hidden_and_goes_on_with_it() {
-        use age::secrecy::ExposeSecret;
         use wiremock::{
             Mock, ResponseTemplate,
             matchers::{method, path},
         };
         let plain = subscription_server(200, SUB_YAML).await;
         let (mut app, mut rx, dir, _) = subscriptions_app("subs-age", &plain).await;
-        let identity = age::x25519::Identity::generate();
-        let key = identity.to_string().expose_secret().to_owned();
+        let (key, identity) = testing::age_pair();
         let encrypted = wiremock::MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/sub"))
@@ -12300,8 +12298,8 @@ secret = "b-secret"
         assert!(draw(&app).contains("订阅已加密：输入 age 私钥"));
 
         // A key that opens nothing says so and asks again; it is never shown.
-        let wrong = age::x25519::Identity::generate();
-        type_text(&mut app, wrong.to_string().expose_secret());
+        let (wrong, _) = testing::age_pair();
+        type_text(&mut app, &wrong);
         let screen = draw(&app);
         assert!(!screen.contains("AGE-SECRET-KEY"), "{screen}");
         assert!(screen.contains("*****"), "{screen}");

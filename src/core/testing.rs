@@ -32,6 +32,16 @@ pub(crate) fn free_port() -> u16 {
         .port()
 }
 
+/// Generates a classic age identity and its serialized secret key for tests.
+// X25519 generation is deprecated upstream, but tabby reads existing X25519 subscriptions.
+#[allow(deprecated)]
+pub(crate) fn age_pair() -> (String, age::x25519::Identity) {
+    use age::secrecy::ExposeSecret;
+
+    let identity = age::x25519::Identity::generate();
+    (identity.to_string().expose_secret().to_owned(), identity)
+}
+
 pub(crate) fn answer(code: i32, stdout: &str) -> Output {
     Output {
         status: ExitStatus::from_raw(code << 8),

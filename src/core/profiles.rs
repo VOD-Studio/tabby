@@ -732,7 +732,7 @@ mod tests {
     use super::*;
     use crate::core::{
         DownloadSettings, Persist,
-        testing::{Recorder, answer, core_at, free_port, scratch},
+        testing::{Recorder, age_pair, answer, core_at, free_port, scratch},
     };
 
     const SUB: &str = "proxies:\n  - {name: a, type: ss, server: 1.2.3.4, port: 1, cipher: aes-128-gcm, password: p}\nrules:\n  - MATCH,DIRECT\n";
@@ -1418,13 +1418,6 @@ mod tests {
         assert!(matches!(err, CoreError::NoBinary { path: None }), "{err:?}");
         assert_eq!(core.subscriptions().unwrap(), Store::default());
         fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// A key pair as `age-keygen` writes it: the secret line, the recipient.
-    fn age_pair() -> (String, age::x25519::Identity) {
-        use age::secrecy::ExposeSecret;
-        let identity = age::x25519::Identity::generate();
-        (identity.to_string().expose_secret().to_owned(), identity)
     }
 
     async fn serve_bytes(body: Vec<u8>) -> MockServer {
