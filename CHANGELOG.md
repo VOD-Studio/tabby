@@ -5,6 +5,29 @@ All notable changes to tabby are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-04
+
+The `-with-mihomo` archives ship mihomo v1.19.33.
+
+### Added
+
+- cli: add non-interactive controller commands
+- cli: manage the core without a terminal
+- cli: manage and schedule subscription updates
+- cli: stream live controller events as json
+- cli: discover profiles and edit runtime settings
+- rules: add persistent managed rule overrides
+
+### Fixed
+
+- deps: resolve rustsec audit failures
+- core: serialize writes across tabby processes
+
+### Changed
+
+- connections: index visible rows between table updates
+- connections: reuse ascii filter buffer across rows
+
 ## [0.4.0] - 2026-11-24
 
 The `-with-mihomo` archives ship mihomo v1.19.33.
