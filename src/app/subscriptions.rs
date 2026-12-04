@@ -628,7 +628,19 @@ impl App {
         self.dirty = true;
         self.spawn_subscription(move |core, outbox| async move {
             let progress = report(outbox, Fetching::Subscription(id.clone()));
-            let result = core.update(&id, progress).await;
+            let result = if auto {
+                match core.update_due(&id, progress).await {
+                    Ok(Some(outcome)) => Ok(outcome),
+                    Ok(None) => core.subscriptions().map(|store| Outcome {
+                        store,
+                        reload: false,
+                        name: String::new(),
+                    }),
+                    Err(err) => Err(err),
+                }
+            } else {
+                core.update(&id, progress).await
+            };
             let work = if auto {
                 Work::AutoUpdate(id)
             } else {

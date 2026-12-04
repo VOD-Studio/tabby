@@ -481,6 +481,22 @@ impl ManagedCore {
         self.update_with(id, None, &progress).await
     }
 
+    /// Rechecks that this update is still due after waiting for another writer.
+    pub async fn update_due(
+        &self,
+        id: &str,
+        progress: impl Fn(Progress),
+    ) -> Result<Option<Outcome>, CoreError> {
+        let _guard = self.lock_current().await?;
+        let store = self.subscriptions()?;
+        if !store.due(now()).iter().any(|sub| sub.id == id) {
+            return Ok(None);
+        }
+        self.update_locked(store, id, None, &progress)
+            .await
+            .map(Some)
+    }
+
     /// Reads subscription `id` again, with `key` to open it in place of the
     /// one kept with it; the key is kept when it does.
     pub async fn set_age_key(
@@ -499,7 +515,17 @@ impl ManagedCore {
         progress: &impl Fn(Progress),
     ) -> Result<Outcome, CoreError> {
         let _guard = self.lock_current().await?;
-        let mut store = self.subscriptions()?;
+        self.update_locked(self.subscriptions()?, id, key, progress)
+            .await
+    }
+
+    async fn update_locked(
+        &self,
+        mut store: Store,
+        id: &str,
+        key: Option<&str>,
+        progress: &impl Fn(Progress),
+    ) -> Result<Outcome, CoreError> {
         let sub = store.get(id).cloned().ok_or(CoreError::NoSubscription)?;
         let fetched = match sub.kind {
             Kind::Url => self.fetch(&sub.source, progress).await?,
@@ -783,6 +809,27 @@ mod tests {
 
     fn url(server: &MockServer) -> String {
         format!("{}/sub?token=SECRET", server.uri())
+    }
+
+    #[tokio::test]
+    async fn concurrent_scheduled_updates_download_a_due_subscription_only_once() {
+        let server = serve(SUB, &[]).await;
+        let (first, recorder, dir) = core("competing-scheduled-updates");
+        let imported = first.import_url(&url(&server), None, |_| {}).await.unwrap();
+        let id = imported.store.active.unwrap();
+        let mut store = first.subscriptions().unwrap();
+        store.get_mut(&id).unwrap().updated_at = 0;
+        first.save_subscriptions(&store).unwrap();
+        let second = core_at(&dir, first.state.port, &recorder, false);
+
+        let (first, second) = tokio::join!(
+            first.update_due(&id, |_| {}),
+            second.update_due(&id, |_| {}),
+        );
+
+        assert_ne!(first.unwrap().is_some(), second.unwrap().is_some());
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     fn config_of(dir: &Path) -> String {

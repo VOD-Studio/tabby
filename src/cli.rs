@@ -2,6 +2,7 @@
 
 mod controller;
 mod managed;
+mod subscriptions;
 
 use std::{
     io::{self, Write},
@@ -42,6 +43,9 @@ pub enum Command {
     /// 管理 Tabby 托管的 mihomo 内核
     #[command(subcommand)]
     Core(managed::Core),
+    /// 管理托管内核的订阅
+    #[command(subcommand)]
+    Subscriptions(subscriptions::Subscriptions),
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -158,6 +162,7 @@ async fn execute(command: Command, overrides: &Overrides, dirs: Option<&Dirs>) -
     let data = dirs.map(|dirs| dirs.data.as_path());
     let command = match command {
         Command::Core(command) => return command.run(&file, data).await,
+        Command::Subscriptions(command) => return command.run(&file, data).await,
         command => command,
     };
     if let Some(dirs) = dirs {
@@ -178,7 +183,9 @@ async fn execute(command: Command, overrides: &Overrides, dirs: Option<&Dirs>) -
         Command::Rules(controller::Rules::List) => Ok(json!(client.rules().await?)),
         Command::Providers(command) => command.run(&client).await,
         Command::Connections(command) => command.run(&client).await,
-        Command::Core(_) => unreachable!("managed commands are dispatched before controller setup"),
+        Command::Core(_) | Command::Subscriptions(_) => {
+            unreachable!("managed commands are dispatched before controller setup")
+        }
     }
 }
 
