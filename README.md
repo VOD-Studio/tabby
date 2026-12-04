@@ -183,7 +183,18 @@ default = "core"
 
 ```sh
 make check     # fmt + clippy -D warnings + test（测试在临时 XDG 目录下运行）
+make bench     # 用本地样本测量连接快照的处理性能
 make help      # 全部目标：dist、audit、cut-release …
+```
+
+连接基准使用固定的 mihomo 样本，测量 100、1,000 和 10,000 条连接的 JSON 解码、连接统计及跨帧速率计算。样本构造和上一帧的准备都在计时之外，解码和速率计算的耗时包含释放结果所用的时间。基准在内存中运行，使用临时 XDG 目录，与正在运行的 Clash 或 mihomo 隔离。
+
+用同一台机器、同一 Rust 工具链和相近的系统负载进行比较。结果默认写到 `target/criterion/`。`--test` 只检查所有用例能否运行，可用于快速验证。
+
+```sh
+make bench BENCH_ARGS='--test'
+make bench BENCH_ARGS='--save-baseline before'  # 修改前
+make bench BENCH_ARGS='--baseline before'       # 修改后
 ```
 
 官网和文档在 `site/`。使用该目录 `package.json` 声明的 Bun 版本，运行 `make site-check` 检查并构建，或在 `site/` 执行 `bun install --frozen-lockfile` 和 `bun run dev` 开启本地预览。网站相关改动合入 `main` 后由 GitHub Actions 部署到 GitHub Pages。
