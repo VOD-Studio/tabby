@@ -31,7 +31,7 @@ impl ConnectionRow {
     /// Whether any field the filter looks at contains `needle`, which is
     /// lowercase already.
     #[must_use]
-    fn matches(connection: &Connection, needle: &str) -> bool {
+    fn matches(connection: &Connection, needle: &str, folded: &mut String) -> bool {
         if needle.is_empty() {
             return true;
         }
@@ -45,7 +45,18 @@ impl ConnectionRow {
         ]
         .into_iter()
         .chain(&connection.chains)
-        .any(|field| field.to_lowercase().contains(needle))
+        .any(|field| {
+            if !field.is_ascii() {
+                return field.to_lowercase().contains(needle);
+            }
+            if field.len() < needle.len() {
+                return false;
+            }
+            folded.clear();
+            folded.push_str(field);
+            folded.make_ascii_lowercase();
+            folded.contains(needle)
+        })
     }
 }
 
@@ -141,9 +152,12 @@ impl ConnectionTable {
         if let Some(rows) = &self.rows
             && !self.needle.is_empty()
         {
+            // The same buffer serves every ASCII field across the whole table.
+            let mut folded = String::new();
             self.matches
                 .extend(rows.iter().enumerate().filter_map(|(index, row)| {
-                    ConnectionRow::matches(&row.connection, &self.needle).then_some(index)
+                    ConnectionRow::matches(&row.connection, &self.needle, &mut folded)
+                        .then_some(index)
                 }));
         }
     }
@@ -151,7 +165,7 @@ impl ConnectionTable {
     /// Whether a connection in a newly received frame passes the table's filter.
     #[must_use]
     pub fn matches(&self, connection: &Connection) -> bool {
-        ConnectionRow::matches(connection, &self.needle)
+        ConnectionRow::matches(connection, &self.needle, &mut String::new())
     }
 
     /// The rows that pass the filter, in table order.
@@ -168,5 +182,40 @@ impl ConnectionTable {
         let visible = self.visible();
         let last = visible.len().checked_sub(1)?;
         visible.get(cursor.min(last))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_filter_matches_case_within_each_field_including_unicode_expansion() {
+        let mut table = ConnectionTable::default();
+        table.set_rows(Some(vec![ConnectionRow {
+            connection: Connection {
+                rule: "PREFIX".to_owned(),
+                rule_payload: "POSTFIX".to_owned(),
+                chains: vec![
+                    "A very LONG Route".to_owned(),
+                    "ΟΣ".to_owned(),
+                    "İ".to_owned(),
+                ],
+                ..Connection::default()
+            },
+            rate: None,
+            fresh: false,
+        }]));
+
+        for (needle, matches) in [
+            ("long ROUTE", true),
+            ("ος", true),
+            ("οσ", false),
+            ("i\u{307}", true),
+            ("fixpost", false),
+        ] {
+            table.edit_filter(|filter| *filter = Input::new(needle.to_owned()));
+            assert_eq!(table.selected(0).is_some(), matches, "{needle}");
+        }
     }
 }
