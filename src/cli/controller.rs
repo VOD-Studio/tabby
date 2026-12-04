@@ -187,6 +187,8 @@ impl Providers {
 pub enum Connections {
     /// 查看当前连接的快照
     List,
+    /// 读取实时连接快照
+    Watch(super::streams::Sampling),
     /// 按 ID 关闭连接，或显式关闭所有连接
     Close {
         #[arg(required_unless_present = "all")]
@@ -197,9 +199,15 @@ pub enum Connections {
 }
 
 impl Connections {
-    pub(super) async fn run(self, client: &ApiClient) -> Result<Value> {
+    pub(super) async fn run(self, client: &ApiClient, settings: &Settings) -> Result<Value> {
         Ok(match self {
             Self::List => json!(client.connections().await?),
+            Self::Watch(command) => {
+                use crate::api::{models::LogLevel, stream::Stream};
+                return command
+                    .run(settings, Stream::Connections, LogLevel::default())
+                    .await;
+            }
             Self::Close { id: Some(id), .. } => {
                 client.close_connection(&id).await?;
                 json!({ "id": id })

@@ -13,10 +13,14 @@ use tokio::{
     task::JoinHandle,
     time::{sleep, timeout},
 };
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Error as SocketError, Message},
+};
 
 use super::{
     backoff,
+    error::ApiError,
     models::{ConnectionSnapshot, Log, LogLevel, Memory, Traffic},
 };
 use crate::app::{Msg, Outbox};
@@ -39,7 +43,7 @@ pub enum Stream {
 }
 
 impl Stream {
-    fn path(self) -> &'static str {
+    pub fn path(self) -> &'static str {
         match self {
             Self::Traffic => "traffic",
             Self::Memory => "memory",
@@ -54,6 +58,38 @@ impl Stream {
             Self::Logs => Some(("level", level.name())),
             _ => None,
         }
+    }
+}
+
+/// One direct subscription for a command that consumes its own events.
+pub struct Reader {
+    stream: Stream,
+    socket: Socket,
+}
+
+impl Reader {
+    pub async fn connect(
+        base: &str,
+        secret: Option<&str>,
+        stream: Stream,
+        level: LogLevel,
+    ) -> std::result::Result<Self, ApiError> {
+        let url =
+            url(base, secret, stream, level).map_err(|err| ApiError::Connect(err.to_string()))?;
+        let (socket, _) = timeout(CONNECT_TIMEOUT, connect_async(url.as_str()))
+            .await
+            .map_err(|_| ApiError::Timeout)?
+            .map_err(|err| match err {
+                SocketError::Http(response) => ApiError::from_status(response.status(), ""),
+                err => ApiError::Connect(err.to_string()),
+            })?;
+        Ok(Self { stream, socket })
+    }
+
+    pub async fn read(&mut self) -> std::result::Result<Option<Event>, ApiError> {
+        read_event(self.stream, &mut self.socket)
+            .await
+            .map_err(|err| ApiError::Connect(err.to_string()))
     }
 }
 
@@ -212,25 +248,39 @@ async fn run(stream: Stream, url: Url, outbox: Outbox, mut retry: watch::Receive
 /// Forwards the frames of `socket` until the connection ends. Returns `false`
 /// when the app is gone and nobody is listening any more.
 async fn pump(stream: Stream, socket: &mut Socket, outbox: &Outbox) -> bool {
-    while let Some(frame) = socket.next().await {
-        match frame {
-            Ok(Message::Text(text)) => {
-                if let Some(event) = decode(stream, &text)
-                    && !emit(outbox, stream, event).await
-                {
+    loop {
+        match read_event(stream, socket).await {
+            Ok(Some(event)) => {
+                if !emit(outbox, stream, event).await {
                     return false;
                 }
             }
-            Ok(Message::Close(_)) => break,
-            // Pings are answered by the library; the kernel sends no binary.
-            Ok(_) => {}
+            Ok(None) => return true,
             Err(err) => {
                 tracing::debug!(?stream, "connection failed: {err}");
-                break;
+                return true;
             }
         }
     }
-    true
+}
+
+async fn read_event(
+    stream: Stream,
+    socket: &mut Socket,
+) -> std::result::Result<Option<Event>, SocketError> {
+    while let Some(frame) = socket.next().await {
+        match frame? {
+            Message::Text(text) => {
+                if let Some(event) = decode(stream, &text) {
+                    return Ok(Some(event));
+                }
+            }
+            Message::Close(_) => break,
+            // Pings are answered by the library; the kernel sends no binary.
+            _ => {}
+        }
+    }
+    Ok(None)
 }
 
 /// Reads a text frame. A frame that does not parse is logged and skipped:

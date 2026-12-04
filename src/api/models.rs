@@ -139,7 +139,7 @@ pub struct Tun {
 ///
 /// The totals the kernel adds are not read here: the connections stream
 /// carries them too and is the one the stat cards will use.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Traffic {
     pub up: u64,
@@ -299,7 +299,7 @@ impl ConnectionSnapshot {
 }
 
 /// One `/memory` frame. mihomo only.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Memory {
     /// Bytes the kernel process uses; the first frame after connecting is 0.

@@ -2,6 +2,7 @@
 
 mod controller;
 mod managed;
+mod streams;
 mod subscriptions;
 
 use std::{
@@ -15,7 +16,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
-    api::{client::ApiClient, error::ApiError},
+    api::{client::ApiClient, error::ApiError, models::LogLevel, stream::Stream},
     config::{Config, Dirs, Overrides},
     core::{CoreError, ManagedCore},
     ui::text,
@@ -40,6 +41,12 @@ pub enum Command {
     /// 查看或关闭连接
     #[command(subcommand)]
     Connections(controller::Connections),
+    /// 读取内核实时日志
+    Logs(streams::Logs),
+    /// 读取实时流量
+    Traffic(streams::Sampling),
+    /// 读取实时内存用量（mihomo）
+    Memory(streams::Sampling),
     /// 管理 Tabby 托管的 mihomo 内核
     #[command(subcommand)]
     Core(managed::Core),
@@ -125,6 +132,7 @@ impl From<ApiError> for Error {
 }
 
 pub async fn run(command: Command, overrides: &Overrides, compact: bool) -> ExitCode {
+    let compact = compact || command.follows();
     match execute(command, overrides, Dirs::current().as_ref()).await {
         Ok(data) => match print(&json!({ "ok": true, "data": data }), compact) {
             Ok(()) => ExitCode::SUCCESS,
@@ -141,6 +149,18 @@ pub async fn run(command: Command, overrides: &Overrides, compact: bool) -> Exit
                 let _ = writeln!(io::stderr(), "{}（{}）", err.message, err.code);
             }
             ExitCode::FAILURE
+        }
+    }
+}
+
+impl Command {
+    fn follows(&self) -> bool {
+        match self {
+            Self::Logs(command) => command.sampling.follow,
+            Self::Traffic(command)
+            | Self::Memory(command)
+            | Self::Connections(controller::Connections::Watch(command)) => command.follow,
+            _ => false,
         }
     }
 }
@@ -182,7 +202,24 @@ async fn execute(command: Command, overrides: &Overrides, dirs: Option<&Dirs>) -
         Command::Mode(command) => command.run(&client).await,
         Command::Rules(controller::Rules::List) => Ok(json!(client.rules().await?)),
         Command::Providers(command) => command.run(&client).await,
-        Command::Connections(command) => command.run(&client).await,
+        Command::Connections(command) => command.run(&client, &settings).await,
+        Command::Logs(command) => {
+            command
+                .sampling
+                .run(&settings, Stream::Logs, command.level)
+                .await
+        }
+        Command::Traffic(command) => {
+            command
+                .run(&settings, Stream::Traffic, LogLevel::default())
+                .await
+        }
+        Command::Memory(command) => {
+            controller::require_mihomo(&client).await?;
+            command
+                .run(&settings, Stream::Memory, LogLevel::default())
+                .await
+        }
         Command::Core(_) | Command::Subscriptions(_) => {
             unreachable!("managed commands are dispatched before controller setup")
         }
