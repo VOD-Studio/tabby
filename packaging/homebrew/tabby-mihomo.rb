@@ -7,7 +7,7 @@ class TabbyMihomo < Formula
   homepage "https://github.com/VOD-Studio/tabby"
   license "MIT"
 
-  release = "0.4.0"
+  release = "0.5.1"
   version release
   release_url = "#{homepage}/releases/download/v#{release}/tabby-#{release}"
 
@@ -16,22 +16,22 @@ class TabbyMihomo < Formula
 
     on_arm do
       url "#{release_url}-aarch64-apple-darwin.tar.gz"
-      sha256 "d1d530d8095261f7f75981811cde590d7b54b848d29564233acd3d8187c0556e"
+      sha256 "02960ec17a802666cda9cee555a72cddefd501b379c60ff9b60451fede2b5a66"
     end
     on_intel do
       url "#{release_url}-x86_64-apple-darwin.tar.gz"
-      sha256 "f524403f86cd8d5137286b2a81530836154c6df44bb0c1d4f57a410aa1001530"
+      sha256 "7db5888cdfec95722ce45bd89dae07f26711f88ada0f45fbb3c417da15c20067"
     end
   end
 
   on_linux do
     on_arm do
       url "#{release_url}-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "c636e149832a01bdcb08bd8314019edc6936840e447b276d3637ef5092634765"
+      sha256 "9c9d2c25ce281d6a809a1df9cc5bed740987b0664feab124f7223b83ed00d1d6"
     end
     on_intel do
       url "#{release_url}-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "be0dfd441b140e67d2b73343b49d315475916b69168009db0fdd686e4ad694f3"
+      sha256 "2d46b9ed0378bc00ec344752a8fafe5ee9a9cbd78a54241fa6a196154f1549d4"
     end
   end
 
