@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use super::{
     error::ApiError,
     models::{
-        Configs, ProviderList, Proxies, ProxyProvider, Rule, RuleList, RuleProvider, Version,
+        Configs, ConnectionSnapshot, ProviderList, Proxies, ProxyProvider, Rule, RuleList,
+        RuleProvider, Version,
     },
 };
 
@@ -272,6 +273,11 @@ impl ApiClient {
             &[("url", url), ("timeout", &timeout)],
         )
         .await
+    }
+
+    /// `GET /connections`: takes a snapshot without opening a stream.
+    pub async fn connections(&self) -> Result<ConnectionSnapshot, ApiError> {
+        self.get_json(&["connections"]).await
     }
 
     /// `DELETE /connections/{id}`: closes one connection. Replies 204; mihomo

@@ -34,28 +34,38 @@ pub struct State {
 }
 
 impl State {
+    pub fn load(path: &Path) -> io::Result<Option<Self>> {
+        match fs::read_to_string(path) {
+            Ok(text) => toml::from_str(&text)
+                .map(Some)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string())),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Reads `path`; where there is no file yet, makes a state with a free
     /// port, a random secret and a random unit name, and saves it.
     ///
     /// A file that cannot be read is an error, not a reason to start over:
     /// a kernel already running keeps the secret it was given.
     pub fn load_or_create(path: &Path) -> io::Result<Self> {
-        match fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text)
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string())),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                let state = Self {
-                    port: free_port()?,
-                    secret: random_hex(32)?,
-                    unit: format!("tabby-mihomo-{}", random_hex(4)?),
-                    pid: None,
-                    pid_start: None,
-                };
-                state.save(path)?;
-                Ok(state)
-            }
-            Err(err) => Err(err),
+        if let Some(state) = Self::load(path)? {
+            return Ok(state);
         }
+        let state = Self {
+            port: free_port()?,
+            secret: random_hex(32)?,
+            unit: format!("tabby-mihomo-{}", random_hex(4)?),
+            pid: None,
+            pid_start: None,
+        };
+        state.save(path)?;
+        Ok(state)
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use jiff::Timestamp;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::format::natural_cmp;
 
@@ -13,7 +13,7 @@ pub enum CoreKind {
 }
 
 /// `GET /version`. Only mihomo reports `meta: true`.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Version {
     pub version: String,
@@ -35,7 +35,7 @@ impl Version {
 /// A field a kernel leaves out is `None` (or empty), never 0 or `false`:
 /// mihomo adds some on top of Clash, and a missing one must not read as
 /// "off".
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Configs {
     /// The HTTP proxy port; 0 when it is off.
@@ -124,7 +124,7 @@ impl Mode {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Tun {
     pub enable: bool,
@@ -151,7 +151,7 @@ pub struct Traffic {
 ///
 /// Only what the stat cards, the connections table and its detail popup
 /// show is read.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ConnectionSnapshot {
     pub upload_total: u64,
@@ -161,7 +161,7 @@ pub struct ConnectionSnapshot {
     pub connections: Vec<Connection>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Connection {
     pub id: String,
@@ -172,7 +172,10 @@ pub struct Connection {
     pub download: u64,
     /// When the connection opened. `None` when the kernel's timestamp is
     /// missing or unreadable: one odd value must not cost the whole frame.
-    #[serde(deserialize_with = "lenient_timestamp")]
+    #[serde(
+        deserialize_with = "lenient_timestamp",
+        serialize_with = "serialize_timestamp"
+    )]
     pub start: Option<Timestamp>,
     /// The route, innermost first: `[Node 1, Auto, Proxy]`.
     #[serde(deserialize_with = "null_as_default")]
@@ -185,7 +188,7 @@ pub struct Connection {
     pub rule_payload: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Metadata {
     /// `tcp` or `udp`.
@@ -398,6 +401,15 @@ where
     Ok(value.as_str().and_then(|text| text.parse().ok()))
 }
 
+// Serde passes a reference to the field, which is an Option<Timestamp>.
+#[allow(clippy::ref_option)]
+fn serialize_timestamp<S: Serializer>(time: &Option<Timestamp>, out: S) -> Result<S::Ok, S::Error> {
+    match time {
+        Some(time) => out.collect_str(time),
+        None => out.serialize_none(),
+    }
+}
+
 /// When a provider was last loaded: like [`lenient_timestamp`], and the
 /// zero time `0001-01-01T00:00:00Z` the kernel reports for one that never
 /// was is `None` too. Anything before 1970 counts as that.
@@ -413,7 +425,7 @@ where
 pub const GLOBAL: &str = "GLOBAL";
 
 /// One entry of `GET /proxies`: a node, or a group when `all` is present.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Proxy {
     pub name: String,
@@ -436,7 +448,7 @@ pub struct Proxy {
     pub provider: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct DelayRecord {
     /// Milliseconds; 0 when the test failed or timed out (the kernel records
@@ -537,6 +549,10 @@ impl From<RawProxies> for Proxies {
 }
 
 impl Proxies {
+    pub fn entries(&self) -> &HashMap<String, Proxy> {
+        &self.by_name
+    }
+
     /// Groups in display order.
     pub fn groups(&self) -> impl Iterator<Item = &Proxy> {
         self.group_order
@@ -612,7 +628,7 @@ pub struct RuleList {
 /// One rule. Original Clash sends only these three fields; mihomo adds
 /// `index`, `size` and `extra` (hit counts, `disabled`), which tabby does not
 /// show and so does not read.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Rule {
     /// The kernel's spelling: `DomainSuffix`, `RuleSet`, `Match`.
@@ -661,14 +677,17 @@ impl<T: Provider> ProviderList<T> {
 }
 
 /// One entry of `GET /providers/proxies`.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ProxyProvider {
     pub name: String,
     /// `HTTP`, `File`, `Inline` or `Compatible`.
     pub vehicle_type: String,
     /// `None` when missing, unreadable, or never loaded.
-    #[serde(deserialize_with = "provider_time")]
+    #[serde(
+        deserialize_with = "provider_time",
+        serialize_with = "serialize_timestamp"
+    )]
     pub updated_at: Option<Timestamp>,
     #[serde(deserialize_with = "null_as_default")]
     pub proxies: Vec<Proxy>,
@@ -690,7 +709,7 @@ impl Provider for ProxyProvider {
 /// Traffic and expiry of a subscription, as its server reports them. Zero
 /// means not reported (`total`, `expire`). Signed like the kernel's own
 /// fields, so an odd value from a server cannot fail the whole reply.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Subscription {
     pub upload: i64,
@@ -731,7 +750,7 @@ impl ProxyProvider {
 
 /// One entry of `GET /providers/rules` (mihomo only). Its `format` is not
 /// read: the page does not show it.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RuleProvider {
     pub name: String,
@@ -740,7 +759,10 @@ pub struct RuleProvider {
     /// `Domain`, `IPCIDR` or `Classical`.
     pub behavior: String,
     pub rule_count: u64,
-    #[serde(deserialize_with = "provider_time")]
+    #[serde(
+        deserialize_with = "provider_time",
+        serialize_with = "serialize_timestamp"
+    )]
     pub updated_at: Option<Timestamp>,
 }
 

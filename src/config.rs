@@ -659,7 +659,7 @@ impl Config {
     fn remembered_choice(&self) -> Option<Chosen<'_>> {
         match self.last_controller.as_ref()? {
             RememberedController::Profile { name } => self.named_profile(name),
-            RememberedController::Managed => self.managed.as_ref().map(|_| Chosen::Core),
+            RememberedController::Managed => self.core.as_ref().map(|_| Chosen::Core),
             RememberedController::Default => Some(Chosen::Default),
         }
     }
@@ -678,7 +678,7 @@ impl Config {
             return Ok(Chosen::Default);
         };
         if name == CORE_PROFILE {
-            return self.managed.as_ref().map(|_| Chosen::Core).ok_or_else(|| {
+            return self.core.as_ref().map(|_| Chosen::Core).ok_or_else(|| {
                 eyre!("profile `{CORE_PROFILE}` needs a [core] table in config.toml")
             });
         }
@@ -695,19 +695,44 @@ impl Config {
     /// made absolute: against the current directory when it is an
     /// override, against the file's directory when the file names it.
     pub fn resolve(&self, overrides: &Overrides) -> Result<Settings> {
+        self.resolve_with(overrides, || {
+            let core = self
+                .managed
+                .as_deref()
+                .ok_or_else(|| eyre!("managed core is not open"))?;
+            Ok((core.url(), core.secret().to_owned()))
+        })
+    }
+
+    /// Uses the same profile precedence without opening or initializing a core.
+    pub fn resolve_headless(
+        &self,
+        overrides: &Overrides,
+        data_dir: Option<&Path>,
+    ) -> Result<Settings> {
+        self.resolve_with(overrides, || {
+            let dir = data_dir.ok_or_else(|| eyre!("找不到托管内核的数据目录"))?;
+            ManagedCore::existing_endpoint(dir)?.ok_or_else(|| eyre!("托管内核尚未初始化"))
+        })
+    }
+
+    fn resolve_with(
+        &self,
+        overrides: &Overrides,
+        managed_endpoint: impl FnOnce() -> Result<(String, String)>,
+    ) -> Result<Settings> {
         let chosen = self.chosen(overrides)?;
         let (chosen_url, chosen_secret) = match chosen {
             Chosen::Default => (None, None),
             Chosen::Profile(_, profile) => (Some(profile.url.clone()), profile.secret.clone()),
+            Chosen::Core if non_empty(overrides.url.as_ref()).is_none() => {
+                let (url, secret) = managed_endpoint()?;
+                (Some(url), Some(secret))
+            }
             Chosen::Core => {
-                let core = self.managed.as_deref();
                 // The secret of the managed core is for its own controller
                 // only, not for the address an override put in its place.
-                let own = non_empty(overrides.url.as_ref()).is_none();
-                (
-                    core.map(ManagedCore::url),
-                    core.filter(|_| own).map(|core| core.secret().to_owned()),
-                )
+                (None, None)
             }
         };
         let (theme, theme_pinned) = match non_empty(overrides.theme.as_ref()) {

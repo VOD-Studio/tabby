@@ -335,10 +335,7 @@ impl ManagedCore {
             .wrap_err_with(|| format!("cannot use {}", paths.state().display()))?;
         let settings = CoreSettings::load(&paths.settings())
             .wrap_err_with(|| format!("cannot use {}", paths.settings().display()))?;
-        let client = ApiClient::new(
-            &format!("http://127.0.0.1:{}", state.port),
-            Some(&state.secret),
-        )?;
+        let client = ApiClient::new(&state.url(), Some(&state.secret))?;
         let target = Target::current(Os::current(), &*runner);
         Ok(Self {
             paths,
@@ -386,7 +383,15 @@ impl ManagedCore {
 
     /// Where the managed kernel's controller listens.
     pub fn url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.state.port)
+        self.state.url()
+    }
+
+    /// Resolves the controller of an existing core without initializing one.
+    pub fn existing_endpoint(data_dir: &Path) -> Result<Option<(String, String)>> {
+        let path = Paths::new(data_dir).state();
+        let state =
+            State::load(&path).wrap_err_with(|| format!("cannot read {}", path.display()))?;
+        Ok(state.map(|state| (state.url(), state.secret)))
     }
 
     pub fn secret(&self) -> &str {

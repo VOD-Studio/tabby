@@ -1,5 +1,6 @@
 mod api;
 mod app;
+mod cli;
 mod config;
 mod core;
 mod event;
@@ -8,11 +9,11 @@ mod os;
 mod themes;
 mod ui;
 
-use std::{io, panic};
+use std::{io, panic, process::ExitCode};
 
 use api::client::ApiClient;
 use app::App;
-use clap::Parser;
+use clap::{CommandFactory, Parser, error::ErrorKind};
 use color_eyre::{
     Result,
     eyre::{WrapErr, eyre},
@@ -33,11 +34,29 @@ use tracing_subscriber::EnvFilter;
 struct Cli {
     #[command(flatten)]
     overrides: Overrides,
+    /// 以紧凑 JSON 输出命令结果
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Option<cli::Command>,
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
+    if let Some(command) = cli.command {
+        return Ok(cli::run(command, &cli.overrides, cli.json).await);
+    }
+    if cli.json {
+        Cli::command()
+            .error(ErrorKind::MissingSubcommand, "--json 需要子命令")
+            .exit();
+    }
+    run_tui(&cli.overrides).await?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn run_tui(overrides: &Overrides) -> Result<()> {
     color_eyre::install()?;
     let dirs = config::Dirs::current();
     init_logging(dirs.as_ref())?;
@@ -48,7 +67,7 @@ async fn main() -> Result<()> {
     if let Some(path) = &last_controller_path {
         file.load_last_controller(path);
     }
-    let settings = file.resolve(&cli.overrides)?;
+    let settings = file.resolve(overrides)?;
     let picker = themes::Picker {
         dir: dirs.as_ref().map(config::Dirs::themes),
         config: path.clone(),
@@ -58,7 +77,7 @@ async fn main() -> Result<()> {
     let profiles = Profiles {
         path,
         last_controller_path,
-        ..file.profiles(&cli.overrides, &settings)
+        ..file.profiles(overrides, &settings)
     };
     tracing::info!(
         profile = %settings.profile,
