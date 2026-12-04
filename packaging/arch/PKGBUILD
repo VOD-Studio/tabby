@@ -7,8 +7,8 @@
 # the Tabby terminal emulator on the AUR.
 pkgname=tabby-mihomo
 _name=tabby
-_tag=v0.4.0
-pkgver=0.4.0
+_tag=v0.5.0
+pkgver=0.5.0
 pkgrel=1
 pkgdesc='Terminal UI for the mihomo (Clash.Meta) kernel'
 arch=('x86_64' 'aarch64')
@@ -25,7 +25,7 @@ conflicts=('tabby' 'tabby-bin')
 # objects, which rust-lld cannot link (undefined aws_lc_* symbols).
 options=('!lto')
 source=("$_name-${_tag#v}.tar.gz::$url/archive/refs/tags/$_tag.tar.gz")
-sha256sums=('90d05e3bf46afd324ef6c837b51fc05a315d8f651a9c5f42ba3fe729513c78df')
+sha256sums=('ce0dcfc5009fdc97d110538aaf92af0cdf76df77fe374332e7c416c28e9b6b14')
 
 prepare() {
   cd "$_name-${_tag#v}"
