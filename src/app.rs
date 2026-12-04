@@ -491,11 +491,10 @@ impl ConnectionsView {
     }
 
     fn keeps_anchor(&self, frame: &ConnectionSnapshot, id: &str) -> bool {
-        let needle = self.table.filter().value().to_lowercase();
         frame
             .connections
             .iter()
-            .any(|connection| connection.id == id && ConnectionRow::matches(connection, &needle))
+            .any(|connection| connection.id == id && self.table.matches(connection))
     }
 
     /// Sorts the latest off-screen frame before the table is shown or edited.
@@ -6783,7 +6782,7 @@ mod tests {
         app.connections_view
             .table
             .visible()
-            .into_iter()
+            .iter()
             .map(|row| row.connection.id.as_str())
             .collect()
     }
@@ -7077,6 +7076,41 @@ mod tests {
         app.update(Action::Dismiss);
         type_filter(&mut app, "b.");
         assert_eq!(visible_ids(&app), ["b"]);
+    }
+
+    #[test]
+    fn an_active_filter_tracks_changed_hosts_and_removed_rows() {
+        let (mut app, _rx) = app_without_controller();
+        app.page = Page::Connections;
+        feed(
+            &mut app,
+            vec![
+                named("a", "03", "first.proxy", ""),
+                named("b", "02", "direct", ""),
+                named("c", "01", "last.proxy", ""),
+            ],
+        );
+        type_filter(&mut app, "pRoXy");
+        assert_eq!(visible_ids(&app), ["a", "c"]);
+        assert_eq!(selected_id(&app), "a");
+
+        feed(
+            &mut app,
+            vec![
+                named("a", "03", "direct", ""),
+                named("b", "02", "new.PROXY", ""),
+                named("c", "01", "last.proxy", ""),
+            ],
+        );
+        assert_eq!(visible_ids(&app), ["b", "c"]);
+        assert_eq!(selected_id(&app), "b");
+
+        app.handle_msg(Msg::ConnectionsClosed {
+            results: vec![("b".to_owned(), Ok(()))],
+            report: false,
+        });
+        assert_eq!(visible_ids(&app), ["c"]);
+        assert_eq!(selected_id(&app), "c");
     }
 
     #[test]

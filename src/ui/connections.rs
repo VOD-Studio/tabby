@@ -6,7 +6,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Cell, Paragraph, Row, Table, TableState},
 };
-use tabby::connections::ConnectionRow;
+use tabby::connections::{ConnectionRow, VisibleConnections};
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
@@ -149,7 +149,7 @@ fn register_hits(
     app: &App,
     inner: Rect,
     columns: &[(Column, usize)],
-    visible: &[&ConnectionRow],
+    visible: VisibleConnections<'_>,
     window: std::ops::Range<usize>,
 ) {
     // The header is the table's first row.
@@ -235,7 +235,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let columns = columns(inner, shown(app.size));
     let cursor = view.cursor.min(visible.len() - 1);
     let window = view.scroll.window(cursor, visible.len(), capacity(area));
-    register_hits(app, inner, &columns, &visible, window.clone());
+    register_hits(app, inner, &columns, visible, window.clone());
 
     let header = Row::new(
         columns
@@ -251,7 +251,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             Style::new()
         };
         let cells = columns.iter().map(|&(column, width)| {
-            Cell::from(cell(app, visible[index], view.as_of, column, width))
+            Cell::from(cell(app, &visible[index], view.as_of, column, width))
         });
         Row::new(cells).style(style)
     });

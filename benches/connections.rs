@@ -56,7 +56,7 @@ fn previous_baseline(current: &ConnectionSnapshot) -> Baseline {
 fn viewport(table: &ConnectionTable) -> [Option<&ConnectionRow>; 16] {
     let visible = table.visible();
     let middle = visible.len() / 2;
-    std::array::from_fn(|offset| visible.get(middle + offset).copied())
+    std::array::from_fn(|offset| visible.get(middle + offset))
 }
 
 fn connections(criterion: &mut Criterion) {

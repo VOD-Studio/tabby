@@ -1,3 +1,5 @@
+use std::ops::Index;
+
 use tui_input::Input;
 
 use super::{Connection, Rate};
@@ -29,7 +31,7 @@ impl ConnectionRow {
     /// Whether any field the filter looks at contains `needle`, which is
     /// lowercase already.
     #[must_use]
-    pub fn matches(connection: &Connection, needle: &str) -> bool {
+    fn matches(connection: &Connection, needle: &str) -> bool {
         if needle.is_empty() {
             return true;
         }
@@ -47,11 +49,58 @@ impl ConnectionRow {
     }
 }
 
+/// The rows that pass the filter, in table order.
+#[derive(Debug, Clone, Copy)]
+pub struct VisibleConnections<'a> {
+    rows: &'a [ConnectionRow],
+    matches: Option<&'a [usize]>,
+}
+
+impl<'a> VisibleConnections<'a> {
+    #[must_use]
+    pub fn len(self) -> usize {
+        self.matches.map_or(self.rows.len(), <[usize]>::len)
+    }
+
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    #[must_use]
+    pub fn get(self, index: usize) -> Option<&'a ConnectionRow> {
+        let index = match self.matches {
+            Some(matches) => *matches.get(index)?,
+            None => index,
+        };
+        self.rows.get(index)
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = &'a ConnectionRow> {
+        let (all, matches) = self
+            .matches
+            .map_or((self.rows, &[][..]), |matches| (&[][..], matches));
+        all.iter()
+            .chain(matches.iter().map(move |&index| &self.rows[index]))
+    }
+}
+
+impl Index<usize> for VisibleConnections<'_> {
+    type Output = ConnectionRow;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        self.get(index)
+            .expect("visible connection index out of bounds")
+    }
+}
+
 /// The ordered connections and the filter applied to them.
 #[derive(Debug, Default)]
 pub struct ConnectionTable {
     rows: Option<Vec<ConnectionRow>>,
     filter: Input,
+    needle: String,
+    matches: Vec<usize>,
 }
 
 impl ConnectionTable {
@@ -68,34 +117,56 @@ impl ConnectionTable {
 
     pub fn set_rows(&mut self, rows: Option<Vec<ConnectionRow>>) {
         self.rows = rows;
+        self.reindex();
     }
 
     pub fn edit_rows(&mut self, edit: impl FnOnce(&mut Vec<ConnectionRow>)) {
         if let Some(rows) = &mut self.rows {
             edit(rows);
+            self.reindex();
         }
     }
 
     pub fn edit_filter(&mut self, edit: impl FnOnce(&mut Input)) {
         edit(&mut self.filter);
+        let needle = self.filter.value().to_lowercase();
+        if needle != self.needle {
+            self.needle = needle;
+            self.reindex();
+        }
+    }
+
+    fn reindex(&mut self) {
+        self.matches.clear();
+        if let Some(rows) = &self.rows
+            && !self.needle.is_empty()
+        {
+            self.matches
+                .extend(rows.iter().enumerate().filter_map(|(index, row)| {
+                    ConnectionRow::matches(&row.connection, &self.needle).then_some(index)
+                }));
+        }
+    }
+
+    /// Whether a connection in a newly received frame passes the table's filter.
+    #[must_use]
+    pub fn matches(&self, connection: &Connection) -> bool {
+        ConnectionRow::matches(connection, &self.needle)
     }
 
     /// The rows that pass the filter, in table order.
     #[must_use]
-    pub fn visible(&self) -> Vec<&ConnectionRow> {
-        let Some(rows) = &self.rows else {
-            return vec![];
-        };
-        let needle = self.filter.value().to_lowercase();
-        rows.iter()
-            .filter(|row| ConnectionRow::matches(&row.connection, &needle))
-            .collect()
+    pub fn visible(&self) -> VisibleConnections<'_> {
+        VisibleConnections {
+            rows: self.rows().unwrap_or_default(),
+            matches: (!self.needle.is_empty()).then_some(&self.matches),
+        }
     }
 
     #[must_use]
     pub fn selected(&self, cursor: usize) -> Option<&ConnectionRow> {
         let visible = self.visible();
         let last = visible.len().checked_sub(1)?;
-        visible.get(cursor.min(last)).copied()
+        visible.get(cursor.min(last))
     }
 }

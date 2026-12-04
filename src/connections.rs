@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 mod table;
 
-pub use table::{ConnectionRow, ConnectionTable};
+pub use table::{ConnectionRow, ConnectionTable, VisibleConnections};
 
 use crate::wire::{lenient_timestamp, null_as_default, serialize_timestamp};
 
