@@ -11,6 +11,7 @@ mod install;
 mod launchd;
 mod privilege;
 mod profiles;
+mod rule_overrides;
 mod runner;
 mod runtime;
 mod settings;
@@ -41,6 +42,7 @@ use install::Target;
 pub use install::{Release, Upgrade};
 pub use privilege::Graphical;
 pub use profiles::{Outcome, Progress, shown_proxy};
+pub use rule_overrides::{RuleChange, RuleEdit};
 use runner::Runner;
 pub use runner::System;
 use settings::CoreSettings;
@@ -202,6 +204,12 @@ pub enum CoreError {
     /// A subscription whose top level is not a block mapping.
     #[error("the subscription is not a block mapping")]
     UnsupportedProfile,
+    #[error("rule override {0} is out of range")]
+    RuleIndex(usize),
+    #[error("a rule override must be a nonempty line")]
+    RuleLine,
+    #[error("the rule overrides changed in another session")]
+    RuleOverridesChanged,
     /// No such subscription in the list.
     #[error("no such subscription")]
     NoSubscription,

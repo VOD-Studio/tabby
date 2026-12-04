@@ -362,6 +362,18 @@ impl ManagedCore {
         Ok(Prepared { profile, links })
     }
 
+    /// A changed active profile may no longer provide a policy or rule set
+    /// referenced by an override. Keep the last profile if the merge fails.
+    async fn check_active_rules(&self, profile: &str) -> Result<(), CoreError> {
+        let settings = self.settings();
+        if settings.prepend_rules.is_empty() {
+            return Ok(());
+        }
+        let text = runtime::render(profile, &settings, &self.state)
+            .map_err(|_| CoreError::UnsupportedProfile)?;
+        self.validate_rule_config(&text).await
+    }
+
     /// Puts a prepared subscription in place of the one of that id, each
     /// file whole or not at all.
     fn commit(&self, id: &str, prepared: &Prepared) -> Result<(), CoreError> {
@@ -392,8 +404,12 @@ impl ManagedCore {
         // nothing behind.
         let (text, age_key) = plain(&fetched.bytes, age_key)?;
         let prepared = self.prepare(&id, &name, &text).await?;
-        self.commit(&id, &prepared)?;
         let mut store = self.subscriptions()?;
+        let reload = store.active.is_none();
+        if reload {
+            self.check_active_rules(&prepared.profile).await?;
+        }
+        self.commit(&id, &prepared)?;
         store.subscriptions.push(Subscription {
             id: id.clone(),
             name: name.clone(),
@@ -405,7 +421,6 @@ impl ManagedCore {
             usage: fetched.usage,
             age_key,
         });
-        let reload = store.active.is_none();
         if reload {
             store.active = Some(id);
             self.write_config_for(&store)?;
@@ -537,6 +552,10 @@ impl ManagedCore {
         };
         let (text, age_key) = plain(&fetched.bytes, key.or(sub.age_key.as_deref()))?;
         let prepared = self.prepare(id, &sub.name, &text).await?;
+        let reload = store.active.as_deref() == Some(id);
+        if reload {
+            self.check_active_rules(&prepared.profile).await?;
+        }
         self.commit(id, &prepared)?;
         if let Some(entry) = store.get_mut(id) {
             entry.updated_at = now();
@@ -546,7 +565,6 @@ impl ManagedCore {
                 entry.usage = fetched.usage;
             }
         }
-        let reload = store.active.as_deref() == Some(id);
         if reload {
             self.write_config_for(&store)?;
         }
@@ -574,6 +592,9 @@ impl ManagedCore {
             });
         }
         store.active = Some(id.to_owned());
+        if !self.settings().prepend_rules.is_empty() {
+            self.check_active_rules(&self.base_profile(&store)?).await?;
+        }
         self.write_config_for(&store)?;
         self.save_subscriptions(&store)?;
         Ok(Outcome {
@@ -1792,6 +1813,71 @@ mod tests {
         core.set_dns("nameserver", None).await.unwrap();
         assert!(core.settings().dns.is_empty());
         assert!(!config_of(&dir).contains("nameserver"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_due_url_update_keeps_the_override_first_and_rejects_a_missing_policy() {
+        use crate::core::RuleChange;
+
+        let dir = scratch("sub-update-rule-overrides");
+        let recorder = Recorder::new(|cmd| {
+            if cmd.args.first().is_some_and(|arg| arg == "-t") {
+                let candidate = fs::read_to_string(cmd.args.last().unwrap()).unwrap();
+                if candidate.contains("DOMAIN,example.test,a") && !candidate.contains("name: a") {
+                    return answer(1, "missing policy a");
+                }
+            }
+            answer(0, "")
+        });
+        let core = core_at(&dir, free_port(), &recorder, false);
+        let server = serve(SUB, &[]).await;
+        let imported = core.import_url(&url(&server), None, |_| {}).await.unwrap();
+        let id = imported.store.active.unwrap();
+        let rule = "DOMAIN,example.test,a";
+        let mut due = core.subscriptions().unwrap();
+        due.get_mut(&id).unwrap().updated_at = 0;
+        core.save_subscriptions(&due).unwrap();
+
+        // A separate process saves the override while the updater is open.
+        let editor = core_at(&dir, core.state.port, &recorder, false);
+        editor
+            .edit_rule_overrides(RuleChange::Add(rule.to_owned()), None)
+            .await
+            .unwrap();
+        let updated = SUB.replace(
+            "MATCH,DIRECT",
+            "DOMAIN,updated.test,DIRECT\n  - MATCH,DIRECT",
+        );
+        server.reset().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(&updated))
+            .mount(&server)
+            .await;
+        assert!(core.update_due(&id, |_| {}).await.unwrap().unwrap().reload);
+        let config = config_of(&dir);
+        assert!(config.contains(&format!(
+            "  - \"{rule}\"\n  - DOMAIN,updated.test,DIRECT\n  - MATCH,DIRECT"
+        )));
+        assert_eq!(
+            fs::read_to_string(core.paths.profile(&id)).unwrap(),
+            updated
+        );
+
+        server.reset().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(OTHER))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            core.update(&id, |_| {}).await,
+            Err(CoreError::Invalid(_))
+        ));
+        assert_eq!(
+            fs::read_to_string(core.paths.profile(&id)).unwrap(),
+            updated
+        );
+        assert_eq!(config_of(&dir), config);
         fs::remove_dir_all(dir).unwrap();
     }
 }

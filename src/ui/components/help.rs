@@ -62,6 +62,7 @@ pub(crate) fn page_keys(page: Page, stacked: bool) -> &'static [(&'static str, &
             ("Ctrl+d / Ctrl+u", "翻半页"),
         ],
         Page::Rules => &[
+            ("o", "规则覆写（托管内核）"),
             ("/", "过滤规则"),
             ("Esc", "清除过滤"),
             ("j / k / ↓ / ↑", "上下移动"),

@@ -36,6 +36,8 @@ pub enum Target {
     Connection(String),
     /// A row of the rules table, by its number.
     Rule(usize),
+    /// A row of the prepend list, by index.
+    RuleOverride(usize),
     /// A row of the log, by its line's `LogEntry::seq`.
     Log(u64),
     Provider(ProviderRef),
@@ -71,6 +73,7 @@ impl Target {
                 | Self::Node(_)
                 | Self::Connection(_)
                 | Self::Rule(_)
+                | Self::RuleOverride(_)
                 | Self::Log(_)
                 | Self::Provider(_)
                 | Self::Setting(_)

@@ -18,7 +18,7 @@ use tokio::{
 };
 
 use crate::{
-    app::{App, Envelope, action_for},
+    app::{App, Envelope},
     core::ManagedCore,
     ui::{self, shadow::Shadow},
 };
@@ -81,7 +81,7 @@ async fn serve(
                 let event = event?;
                 let action = match event {
                     Event::Mouse(mouse) => app.mouse_action(mouse, Instant::now()),
-                    other => action_for(&other, app.page, app.typing()),
+                    other => app.key_action(&other),
                 };
                 if let Some(action) = action {
                     app.update(action);

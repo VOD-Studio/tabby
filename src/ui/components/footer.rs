@@ -129,6 +129,33 @@ fn dns_hints(app: &App) -> Vec<Hint> {
     ]
 }
 
+fn rule_override_hints(app: &App) -> Vec<Hint> {
+    let view = &app.rule_overrides_view;
+    if view.busy {
+        vec![hint("Esc", "关闭")]
+    } else if view.input().is_some() {
+        port_hints()
+    } else if view.rules.is_empty() {
+        vec![hint("a", "添加"), hint("Esc", "关闭")]
+    } else {
+        vec![
+            hint("a", "添加"),
+            hint("Enter", "编辑"),
+            hint("d", "删除"),
+            hint("K/J", "上移/下移"),
+            hint("Esc", "关闭"),
+        ]
+    }
+}
+
+fn rules_hints(app: &App) -> Vec<Hint> {
+    let mut hints = vec![hint("/", "过滤"), hint("j/k", "移动"), hint("gg/G", "首尾")];
+    if app.is_managed() {
+        hints.insert(0, hint("o", "规则覆写"));
+    }
+    hints
+}
+
 /// Keys that only work on the given page.
 fn page_hints(app: &App) -> Vec<Hint> {
     let mut hints = match app.page {
@@ -205,7 +232,7 @@ fn page_hints(app: &App) -> Vec<Hint> {
             hint("/", "过滤"),
             hint("j/k", "移动"),
         ],
-        Page::Rules => vec![hint("/", "过滤"), hint("j/k", "移动"), hint("gg/G", "首尾")],
+        Page::Rules => rules_hints(app),
         Page::Settings => settings_hints(app),
         Page::Logs => {
             let view = &app.logs_view;
@@ -326,6 +353,7 @@ fn hints(app: &App) -> Vec<Hint> {
         Some(Overlay::Confirm) => confirm_hints(app),
         Some(Overlay::Profiles) => profile_hints(app),
         Some(Overlay::Dns) => dns_hints(app),
+        Some(Overlay::RuleOverrides) => rule_override_hints(app),
         Some(Overlay::Themes) => theme_hints(),
         Some(Overlay::Groups) => picker_hints(),
         None if app.page == Page::Settings && app.typing() => port_hints(),
@@ -382,7 +410,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let hints_area = divider.inner(area);
     frame.render_widget(divider, area);
 
-    if let Some(filter) = app.filter().filter(|_| app.typing()) {
+    if app.overlay != Some(Overlay::RuleOverrides)
+        && let Some(filter) = app.filter().filter(|_| app.typing())
+    {
         render_filter(frame, hints_area, app, filter);
         return;
     }

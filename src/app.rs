@@ -48,10 +48,12 @@ use crate::{
 
 pub mod dns;
 mod managed;
+mod rule_overrides;
 mod subscriptions;
 
 pub use dns::DnsView;
 pub use managed::{CoreEvent, CorePhase, LoginStart};
+pub use rule_overrides::{RuleKey, RuleOverridesView};
 pub use subscriptions::{Ask, Fetching, SubEvent, SubscriptionsView, Transfer};
 
 /// The eight top-level pages, in tab order.
@@ -1542,6 +1544,9 @@ pub enum Action {
     /// `K` on the subscriptions page: type another age key for the
     /// encrypted subscription under the cursor.
     ChangeAgeKey,
+    /// `o` on the rules page: manage the prepend list.
+    OpenRuleOverrides,
+    RuleOverride(RuleKey),
     /// `h` on the providers page: health-check the proxy provider under the
     /// cursor.
     HealthCheck,
@@ -1874,6 +1879,7 @@ pub enum Overlay {
     /// The DNS keys of a managed core's settings, kept in
     /// [`App::dns_view`].
     Dns,
+    RuleOverrides,
     /// One log line in full, kept in [`LogsView::detail`].
     Log,
 }
@@ -2550,6 +2556,7 @@ pub struct App {
     pub subscriptions_view: SubscriptionsView,
     /// The popup that edits the managed core's DNS overrides.
     pub dns_view: DnsView,
+    pub rule_overrides_view: RuleOverridesView,
     /// Nodes with a delay test in flight.
     pub testing: HashSet<String>,
     /// `/proxies` fetches issued so far; numbers them.
@@ -2688,6 +2695,7 @@ impl App {
             settings_view: SettingsView::default(),
             subscriptions_view: SubscriptionsView::default(),
             dns_view: DnsView::default(),
+            rule_overrides_view: RuleOverridesView::default(),
             proxies_view: ProxiesView::default(),
             testing: HashSet::new(),
             fetches: 0,
@@ -2882,6 +2890,7 @@ impl App {
             _ if self.overlay == Some(Overlay::Themes) => self.pick_theme(&action),
             _ if self.overlay == Some(Overlay::Groups) => self.pick_group(&action),
             _ if self.overlay == Some(Overlay::Dns) => self.pick_dns(&action),
+            _ if self.overlay == Some(Overlay::RuleOverrides) => self.pick_rule_override(&action),
             _ if self.overlay == Some(Overlay::Log) => self.in_log_detail(&action),
             Action::ToggleHelp => {
                 // The connection popup is not swapped for the help.
@@ -2926,7 +2935,7 @@ impl App {
             // `y` copies on the logs page; only the confirm dialog takes
             // `n`, and `update` takes `Go`.
             Action::Accept => self.copy_log(),
-            Action::Cancel | Action::Go => {}
+            Action::Cancel | Action::Go | Action::RuleOverride(_) => {}
             Action::TestNode => self.test_node(),
             Action::TestGroup => self.test_group(),
             Action::CycleSort => self.cycle_sort(),
@@ -2957,6 +2966,7 @@ impl App {
             Action::RenameSubscription => self.rename_subscription(),
             Action::EditInterval => self.edit_interval(),
             Action::ChangeAgeKey => self.change_age_key(),
+            Action::OpenRuleOverrides => self.open_rule_overrides(),
             Action::Refresh => self.refresh(),
         }
     }
@@ -3319,6 +3329,9 @@ impl App {
         if self.overlay == Some(Overlay::Dns) {
             return self.dns_view.editing.is_some();
         }
+        if self.overlay == Some(Overlay::RuleOverrides) {
+            return self.rule_overrides_view.input().is_some() && !self.rule_overrides_view.busy;
+        }
         match self.page {
             Page::Proxies => self.proxies_view.typing,
             Page::Providers => self.providers_view.typing,
@@ -3531,6 +3544,7 @@ impl App {
             | Target::PickerItem(_)
             | Target::Profile(_)
             | Target::Theme(_)
+            | Target::RuleOverride(_)
             | Target::Track(_) => false,
         }
     }
@@ -3557,6 +3571,9 @@ impl App {
                 };
                 self.proxies_view.picker = index;
                 true
+            }
+            (Some(Overlay::RuleOverrides), &Target::RuleOverride(index)) => {
+                self.select_rule_override(index)
             }
             _ => false,
         }
@@ -4075,6 +4092,7 @@ impl App {
             Some(Overlay::Log) => self.logs_view.detail = None,
             Some(Overlay::Confirm) => self.pending = None,
             Some(Overlay::Dns) => self.close_dns(),
+            Some(Overlay::RuleOverrides) => self.rule_overrides_view.cancel_input(),
             Some(Overlay::Help | Overlay::Profiles | Overlay::Themes | Overlay::Groups) | None => {}
         }
         self.dirty = true;
@@ -8151,7 +8169,7 @@ mod tests {
     /// Presses `code` as the event loop would.
     fn key_press(app: &mut App, code: KeyCode) {
         let event = Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
-        if let Some(action) = action_for(&event, app.page, app.typing()) {
+        if let Some(action) = app.key_action(&event) {
             app.update(action);
         }
     }
@@ -11444,6 +11462,65 @@ secret = "b-secret"
             "{:?}",
             app.toasts
         );
+    }
+
+    #[tokio::test]
+    async fn the_rules_popup_edits_and_reorders_the_prepend_list_and_reloads_the_running_core() {
+        let (mut external, _rx) = app_without_controller();
+        external.page = Page::Rules;
+        key_press(&mut external, KeyCode::Char('o'));
+        assert_eq!(external.overlay, None);
+
+        let dir = testing::scratch("app-rule-overrides");
+        let port = testing::free_port();
+        let recorder = updating_systemd(port, true, "");
+        let core = Arc::new(testing::core_at(&dir, port, &recorder, true));
+        let (mut app, mut rx) = managed_settings_on(Arc::clone(&core), Setting::Dns).await;
+        key_press(&mut app, KeyCode::Char('4'));
+        key_press(&mut app, KeyCode::Char('o'));
+        let ready = |app: &App| !app.rule_overrides_view.busy;
+        pump_until(&mut app, &mut rx, ready).await;
+        assert_eq!(app.overlay, Some(Overlay::RuleOverrides));
+        assert!(screen_text(&app, 60, 20).contains("暂无前置规则"));
+
+        let first = "AND,((DOMAIN,api.rua.plus),(DST-PORT,29888)),DIRECT";
+        let second = "DOMAIN,example.test,REJECT";
+        let before = testing::requests_to(port).len();
+        for rule in [first, second] {
+            key_press(&mut app, KeyCode::Char('a'));
+            assert!(app.typing());
+            type_text(&mut app, rule);
+            assert!(screen_text(&app, 60, 20).contains("Esc 取消"));
+            key_press(&mut app, KeyCode::Enter);
+            pump_until(&mut app, &mut rx, ready).await;
+        }
+        assert!(
+            testing::requests_to(port)[before..]
+                .iter()
+                .any(|request| request.starts_with("PUT /configs?force=true"))
+        );
+        assert_eq!(core.rule_overrides().await.unwrap(), [first, second]);
+        for (w, h) in [(80, 24), (60, 20)] {
+            let screen = screen_text(&app, w, h);
+            assert!(
+                screen.contains("规则覆写") && screen.contains(first),
+                "{screen}"
+            );
+            assert!(screen.contains("K/J 上移/下移"), "{screen}");
+        }
+
+        key_press(&mut app, KeyCode::Char('K'));
+        pump_until(&mut app, &mut rx, ready).await;
+        assert_eq!(core.rule_overrides().await.unwrap(), [second, first]);
+        key_press(&mut app, KeyCode::Enter);
+        assert_eq!(app.rule_overrides_view.input().unwrap().value(), second);
+        key_press(&mut app, KeyCode::Esc);
+        key_press(&mut app, KeyCode::Char('d'));
+        pump_until(&mut app, &mut rx, ready).await;
+        assert_eq!(core.rule_overrides().await.unwrap(), [first]);
+        key_press(&mut app, KeyCode::Esc);
+        assert_eq!(app.overlay, None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

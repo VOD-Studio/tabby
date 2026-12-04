@@ -10,8 +10,8 @@ use super::{
 };
 use crate::{
     core::{
-        CoreError, DownloadSettings, Graphical, ManagedCore, Persist, Release, Route, Step,
-        SystemProxy, Upgrade, proxy_url, shown_proxy,
+        CoreError, DownloadSettings, Graphical, ManagedCore, Persist, Release, Route, RuleEdit,
+        Step, SystemProxy, Upgrade, proxy_url, shown_proxy,
     },
     os::Os,
     ui::text::core_reason,
@@ -84,6 +84,11 @@ pub enum CoreEvent {
     Dns {
         key: &'static str,
         result: Result<(), CoreError>,
+    },
+    RuleOverridesLoaded(Result<Vec<String>, CoreError>),
+    RuleOverridesEdited {
+        cursor: usize,
+        result: Result<RuleEdit, CoreError>,
     },
     /// Whether the kernel's file has the capabilities, as `getcap` says.
     Authority(bool),
@@ -247,6 +252,10 @@ impl App {
             | CoreEvent::LoginStart(_)
             | CoreEvent::LoginStarted(_) => self.on_session(event),
             CoreEvent::Dns { key, result } => self.on_dns(key, result),
+            CoreEvent::RuleOverridesLoaded(result) => self.on_rule_overrides_loaded(result),
+            CoreEvent::RuleOverridesEdited { cursor, result } => {
+                self.on_rule_overrides_edited(cursor, result);
+            }
             CoreEvent::PatchSaved { patch, result } => self.on_patch_saved(patch, result),
             CoreEvent::DownloadSaved { message, result } => {
                 self.changing.remove(&Setting::SubscriptionDownload);

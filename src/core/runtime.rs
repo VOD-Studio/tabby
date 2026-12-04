@@ -4,6 +4,8 @@ use saphyr_parser::{Event, Parser};
 
 use serde_json::{Value, json};
 
+mod rules;
+
 use super::{
     settings::{CoreSettings, to_json},
     state::State,
@@ -316,7 +318,8 @@ pub fn render_with_dns(
     settings: &CoreSettings,
     state: &State,
 ) -> Result<(String, bool), Unsupported> {
-    let edited = edit(base, &TAKEN, &dns_overrides(settings), settings.tun.enable)?;
+    let base = rules::prepend(base, &settings.prepend_rules)?;
+    let edited = edit(&base, &TAKEN, &dns_overrides(settings), settings.tun.enable)?;
     let tun = &settings.tun;
     let overrides: [(&str, Value); 8] = [
         (

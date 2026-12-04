@@ -67,6 +67,9 @@ pub fn core_title(err: &CoreError) -> String {
         CoreError::Fetch(_) => "订阅下载失败".to_owned(),
         CoreError::Invalid(_) => "订阅无法使用".to_owned(),
         CoreError::UnsupportedProfile => "订阅格式不支持".to_owned(),
+        CoreError::RuleIndex(at) => format!("没有序号为 {at} 的前置规则"),
+        CoreError::RuleLine => "请填写一行 mihomo 规则".to_owned(),
+        CoreError::RuleOverridesChanged => "规则覆写已在另一会话中修改".to_owned(),
         CoreError::NoSubscription => "找不到这个订阅".to_owned(),
         CoreError::ActiveSubscription => "正在使用的订阅不能删除".to_owned(),
         CoreError::SourceGone(_) => "订阅文件已不存在".to_owned(),
@@ -103,7 +106,10 @@ pub fn core_detail(err: &CoreError) -> Vec<String> {
         }
         CoreError::Io { context, source } => vec![format!("{context}: {source}")],
         CoreError::UnsupportedProfile => {
-            vec!["订阅的最外层必须是一个块状映射，不能是 {…}、多个文档或空文件".to_owned()]
+            vec!["订阅最外层须为单个块状映射，rules 须为列表或空值".to_owned()]
+        }
+        CoreError::RuleIndex(_) | CoreError::RuleLine | CoreError::RuleOverridesChanged => {
+            vec![core_title(err)]
         }
         CoreError::NoSubscription => vec!["列表里没有这个订阅".to_owned()],
         CoreError::ActiveSubscription => vec!["先切换到其他订阅".to_owned()],

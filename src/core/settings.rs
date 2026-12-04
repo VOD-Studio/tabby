@@ -72,6 +72,9 @@ pub struct CoreSettings {
     /// The kernel's spelling of the mode.
     pub mode: String,
     pub tun: TunSettings,
+    /// Rules evaluated before the active subscription's rules.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prepend_rules: Vec<String>,
     /// Keys to set in the subscription's `dns` section, over its own.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub dns: BTreeMap<String, toml::Value>,
@@ -145,6 +148,7 @@ impl Default for CoreSettings {
             log_level: "info".to_owned(),
             mode: "rule".to_owned(),
             tun: TunSettings::default(),
+            prepend_rules: Vec::new(),
             dns: BTreeMap::new(),
             subscription_download: DownloadSettings::default(),
         }

@@ -2,6 +2,7 @@
 
 mod controller;
 mod managed;
+mod rules;
 mod settings;
 mod streams;
 mod subscriptions;
@@ -39,9 +40,9 @@ pub enum Command {
     /// 查看或修改控制器运行设置
     #[command(subcommand)]
     Settings(settings::Runtime),
-    /// 查看规则
+    /// 查看规则或管理托管内核的规则覆写
     #[command(subcommand)]
-    Rules(controller::Rules),
+    Rules(rules::Rules),
     /// 查看、更新和测试提供者
     #[command(subcommand)]
     Providers(controller::Providers),
@@ -116,6 +117,7 @@ impl From<CoreError> for Error {
             CoreError::AgeKeyNeeded | CoreError::Age(_) => "AGE_KEY_REQUIRED",
             CoreError::Fetch(_) | CoreError::Download(_) => "DOWNLOAD_FAILED",
             CoreError::Invalid(_) | CoreError::UnsupportedProfile => "INVALID_CORE_CONFIG",
+            CoreError::RuleIndex(_) | CoreError::RuleLine => "INVALID_RULE_OVERRIDE",
             CoreError::NeedsServiceManager => "SERVICE_MANAGER_UNAVAILABLE",
             CoreError::NoDesktopProxy => "SYSTEM_PROXY_UNAVAILABLE",
             _ => "CORE_ERROR",
@@ -190,6 +192,7 @@ async fn execute(command: Command, overrides: &Overrides, dirs: Option<&Dirs>) -
     let command = match command {
         Command::Core(command) => return command.run(&file, data).await,
         Command::Subscriptions(command) => return command.run(&file, data).await,
+        Command::Rules(rules::Rules::Override(command)) => return command.run(&file, data).await,
         Command::Profiles(settings::Profiles::List) => {
             let names: Vec<_> = file.profile_names().collect();
             return Ok(json!({ "profiles": names, "managed": file.has_core() }));
@@ -212,7 +215,7 @@ async fn execute(command: Command, overrides: &Overrides, dirs: Option<&Dirs>) -
         Command::Proxies(command) => command.run(&client, &settings).await,
         Command::Mode(command) => command.run(&client).await,
         Command::Settings(command) => command.run(&client, &settings).await,
-        Command::Rules(controller::Rules::List) => Ok(json!(client.rules().await?)),
+        Command::Rules(rules::Rules::List) => Ok(json!(client.rules().await?)),
         Command::Providers(command) => command.run(&client).await,
         Command::Connections(command) => command.run(&client, &settings).await,
         Command::Logs(command) => {
@@ -232,7 +235,10 @@ async fn execute(command: Command, overrides: &Overrides, dirs: Option<&Dirs>) -
                 .run(&settings, Stream::Memory, LogLevel::default())
                 .await
         }
-        Command::Core(_) | Command::Subscriptions(_) | Command::Profiles(_) => {
+        Command::Core(_)
+        | Command::Subscriptions(_)
+        | Command::Profiles(_)
+        | Command::Rules(rules::Rules::Override(_)) => {
             unreachable!("local commands are dispatched before controller setup")
         }
     }
@@ -246,10 +252,14 @@ fn managed_core(file: &Config, data: Option<&std::path::Path>) -> Result<Arc<Man
 }
 
 async fn apply_saved(core: &ManagedCore, details: Value) -> Result<Value> {
-    let applied = core.reload_if_running().await.map_err(|err| {
-        Error::new("RELOAD_FAILED", text::describe(&err)).with_details(details.clone())
-    })?;
-    Ok(json!({ "saved": true, "applied": applied, "change": details }))
+    saved_result(core.reload_if_running().await, details)
+}
+
+fn saved_result(applied: std::result::Result<bool, ApiError>, details: Value) -> Result<Value> {
+    match applied {
+        Ok(applied) => Ok(json!({ "saved": true, "applied": applied, "change": details })),
+        Err(err) => Err(Error::new("RELOAD_FAILED", text::describe(&err)).with_details(details)),
+    }
 }
 
 #[cfg(test)]
@@ -327,6 +337,52 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, "UNAUTHORIZED");
+    }
+
+    #[tokio::test]
+    async fn rule_override_commands_edit_the_managed_list_with_the_kernel_stopped() {
+        use std::os::unix::fs::PermissionsExt;
+
+        async fn command(dirs: &Dirs, args: &[&str]) -> Result<Value> {
+            let cli = Cli::try_parse_from(
+                ["tabby", "rules", "override"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+            .unwrap();
+            execute(cli.command.unwrap(), &cli.overrides, Some(dirs)).await
+        }
+
+        let root = crate::core::testing::scratch("cli-rule-overrides");
+        let dirs = Dirs {
+            config: root.join("config"),
+            data: root.join("data"),
+            state: root.join("state"),
+        };
+        let binary = root.join("mihomo");
+        fs::write(&binary, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(dirs.config_file(), format!("[core]\nbinary = {binary:?}\n")).unwrap();
+
+        let a = "AND,((DOMAIN,api.rua.plus),(DST-PORT,29888)),DIRECT";
+        let b = "DOMAIN,other.test,REJECT";
+        let c = "DOMAIN,edited.test,DIRECT";
+        for rule in [a, b] {
+            let result = command(&dirs, &["add", rule]).await.unwrap();
+            assert_eq!(result["saved"], true);
+            assert_eq!(result["applied"], false);
+        }
+        command(&dirs, &["move", "2", "1"]).await.unwrap();
+        command(&dirs, &["set", "2", c]).await.unwrap();
+        assert_eq!(command(&dirs, &["list"]).await.unwrap(), json!([b, c]));
+        let err = command(&dirs, &["remove", "3"]).await.unwrap_err();
+        assert_eq!(err.code, "INVALID_RULE_OVERRIDE");
+        command(&dirs, &["remove", "1"]).await.unwrap();
+        assert_eq!(command(&dirs, &["list"]).await.unwrap(), json!([c]));
+        command(&dirs, &["clear"]).await.unwrap();
+        assert_eq!(command(&dirs, &["list"]).await.unwrap(), json!([]));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

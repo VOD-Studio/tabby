@@ -125,12 +125,6 @@ impl Mode {
     }
 }
 
-#[derive(Debug, Subcommand)]
-pub enum Rules {
-    /// 按匹配顺序列出规则
-    List,
-}
-
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum ProviderKind {
     Proxy,
