@@ -2,6 +2,7 @@
 
 mod controller;
 mod managed;
+mod settings;
 mod streams;
 mod subscriptions;
 
@@ -26,12 +27,18 @@ use crate::{
 pub enum Command {
     /// 查看控制器版本和运行配置
     Status,
+    /// 查看可选的控制器配置
+    #[command(subcommand)]
+    Profiles(settings::Profiles),
     /// 查看代理、选择节点和测速
     #[command(subcommand)]
     Proxies(controller::Proxies),
     /// 查看或设置代理模式
     #[command(subcommand)]
     Mode(controller::Mode),
+    /// 查看或修改控制器运行设置
+    #[command(subcommand)]
+    Settings(settings::Runtime),
     /// 查看规则
     #[command(subcommand)]
     Rules(controller::Rules),
@@ -183,6 +190,10 @@ async fn execute(command: Command, overrides: &Overrides, dirs: Option<&Dirs>) -
     let command = match command {
         Command::Core(command) => return command.run(&file, data).await,
         Command::Subscriptions(command) => return command.run(&file, data).await,
+        Command::Profiles(settings::Profiles::List) => {
+            let names: Vec<_> = file.profile_names().collect();
+            return Ok(json!({ "profiles": names, "managed": file.has_core() }));
+        }
         command => command,
     };
     if let Some(dirs) = dirs {
@@ -200,6 +211,7 @@ async fn execute(command: Command, overrides: &Overrides, dirs: Option<&Dirs>) -
         }
         Command::Proxies(command) => command.run(&client, &settings).await,
         Command::Mode(command) => command.run(&client).await,
+        Command::Settings(command) => command.run(&client, &settings).await,
         Command::Rules(controller::Rules::List) => Ok(json!(client.rules().await?)),
         Command::Providers(command) => command.run(&client).await,
         Command::Connections(command) => command.run(&client, &settings).await,
@@ -220,8 +232,8 @@ async fn execute(command: Command, overrides: &Overrides, dirs: Option<&Dirs>) -
                 .run(&settings, Stream::Memory, LogLevel::default())
                 .await
         }
-        Command::Core(_) | Command::Subscriptions(_) => {
-            unreachable!("managed commands are dispatched before controller setup")
+        Command::Core(_) | Command::Subscriptions(_) | Command::Profiles(_) => {
+            unreachable!("local commands are dispatched before controller setup")
         }
     }
 }

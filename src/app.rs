@@ -2333,7 +2333,7 @@ impl Patch {
     }
 
     /// The request body: only the one key that changes.
-    fn body(self) -> serde_json::Value {
+    pub(crate) fn body(self) -> serde_json::Value {
         use serde_json::json;
         match self {
             Self::Mode(mode) => json!({ "mode": mode.name() }),
@@ -2369,7 +2369,7 @@ impl Change {
         }
     }
 
-    async fn send(self, client: &ApiClient) -> Result<(), ApiError> {
+    pub(crate) async fn send(self, client: &ApiClient) -> Result<(), ApiError> {
         match self {
             Self::Patch(patch) => client.patch_configs(&patch.body()).await,
             Self::Reload => client.reload_config().await,

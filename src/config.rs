@@ -643,6 +643,10 @@ impl Config {
         self.core.is_some()
     }
 
+    pub fn profile_names(&self) -> impl Iterator<Item = &str> {
+        self.profiles.keys().map(String::as_str)
+    }
+
     pub fn make_core(&self, data_dir: Option<&Path>) -> Result<Option<ManagedCore>> {
         let Some(core) = &self.core else {
             return Ok(None);
