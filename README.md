@@ -61,6 +61,41 @@ TABBY_SECRET=your-secret tabby --url http://192.168.1.1:9090
 
 命令行中的 `--secret` 会暴露在进程列表中，建议使用环境变量或配置文件。连接控制器时忽略 `HTTP_PROXY` 等代理变量。
 
+## 非交互式 CLI
+
+直接运行 `tabby` 进入 TUI。子命令可以从脚本或 AI agent 调用，无需终端。控制器命令沿用 `--profile`、`--url`、`TABBY_*` 和配置文件的选择规则。把连接参数放在子命令之前。
+
+```sh
+tabby profiles list --json
+tabby --profile core status --json
+tabby --profile core proxies list --json
+tabby --profile core proxies select --group '节点选择' --node '香港 01' --json
+tabby --profile core connections list --json
+tabby --profile core logs --level warning --follow --limit 10
+```
+
+`--json` 将执行结果以单行 JSON 写到 stdout。成功返回 `{"ok":true,"data":…}` 和退出码 0。执行失败返回 `{"ok":false,"error":{"code":…,"message":…}}` 和退出码 1。参数错误写到 stderr，退出码为 2。脚本可用 `error.code` 判断失败原因。
+
+`logs`、`traffic`、`memory` 和 `connections watch` 默认在 5 秒内采样。日志最多取 20 条，其他流取一条。可用 `--limit` 和 `--timeout-secs` 调整。使用 `--follow` 时，每条事件立即输出一行 JSON，达到指定限制或流结束时输出计数。
+
+`rules`、`providers`、`mode` 和 `settings` 可操作当前选定的控制器。`mode set` 和 `settings set` 修改运行配置。托管内核要在重启后继续使用新设置时，使用 `core set`。
+
+```sh
+tabby core status --json
+tabby core start --json
+tabby core set mode rule --json
+tabby core dns set nameserver '["1.1.1.1"]' --json
+tabby subscriptions import --file direct.yaml --json
+tabby subscriptions list --json
+tabby subscriptions update --due --json
+```
+
+`core` 和 `subscriptions` 使用 `config.toml` 的 `[core]`。要在 TUI 关闭时自动更新订阅，可由定时器调用 `subscriptions update --due`。订阅列表省略来源地址和 age 私钥。导入支持 `--url-stdin` 和 `--age-key-file`，便于通过管道或文件传入这些值。
+
+改变托管内核运行配置的命令会在保存后尝试重载。成功响应中的 `applied: false` 表示已保存，下次启动时生效。重载失败返回 `RELOAD_FAILED`，可用 `core reload` 重试。开启 TUN 前需要系统授权。缺少授权时，`core set tun on` 返回 `AUTH_REQUIRED`。
+
+用 `tabby --help` 或 `tabby <子命令> --help` 查看所有命令和参数。
+
 ## 配置
 
 配置文件为 `$XDG_CONFIG_HOME/tabby/config.toml`，Linux 默认 `~/.config/tabby/config.toml`，macOS 默认 `~/Library/Application Support/tabby/config.toml`。文件不存在时使用默认值。
