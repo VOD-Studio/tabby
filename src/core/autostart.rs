@@ -70,6 +70,7 @@ impl ManagedCore {
     /// takes about a second. Off, it is disabled and the file is deleted; the
     /// kernel that is running is left to run.
     pub async fn set_login_start(&self, on: bool) -> Result<(), CoreError> {
+        let _guard = self.lock_current().await?;
         if !self.supports_login_start().await {
             return Err(CoreError::NeedsServiceManager);
         }
@@ -86,7 +87,7 @@ impl ManagedCore {
         if on {
             let binary = self.binary()?;
             // What the unit starts the kernel with has to be there.
-            self.regenerate().await?;
+            self.write_config()?;
             fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).map_err(io)?;
             fs::write(&path, self.unit_text(&binary)).map_err(io)?;
             // A unit `systemd-run` made cannot be enabled while it is loaded
@@ -126,7 +127,7 @@ impl ManagedCore {
         let io = |err: io::Error| CoreError::io("cannot write the launch agent", err);
         if on {
             let binary = self.binary()?;
-            self.regenerate().await?;
+            self.write_config()?;
             fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).map_err(io)?;
             fs::write(path, self.plist_text(&binary)).map_err(io)?;
             if self.status().await.running() {

@@ -1,10 +1,28 @@
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Write},
     path::Path,
     process,
     sync::atomic::{AtomicUsize, Ordering},
 };
+
+/// Serializes mutations across independent tabby processes. Keep the lock
+/// file in place so every opener locks the same inode.
+pub(super) fn lock(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)?;
+    file.lock()?;
+    Ok(file)
+}
 
 static NEXT_TEMPORARY: AtomicUsize = AtomicUsize::new(0);
 

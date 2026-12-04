@@ -430,7 +430,7 @@ impl ManagedCore {
             .ok()
             .filter(|parsed| matches!(parsed.scheme(), "http" | "https"))
             .ok_or_else(|| CoreError::Fetch("not an http or https address".to_owned()))?;
-        let _guard = self.lock.lock().await;
+        let _guard = self.lock_current().await?;
         let fetched = self.fetch(url, &progress).await?;
         let name = fetched
             .name
@@ -448,7 +448,7 @@ impl ManagedCore {
         path: &Path,
         age_key: Option<&str>,
     ) -> Result<Outcome, CoreError> {
-        let _guard = self.lock.lock().await;
+        let _guard = self.lock_current().await?;
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
         let bytes = read_source(&path)?;
         let name = path.file_stem().map_or_else(
@@ -498,7 +498,7 @@ impl ManagedCore {
         key: Option<&str>,
         progress: &impl Fn(Progress),
     ) -> Result<Outcome, CoreError> {
-        let _guard = self.lock.lock().await;
+        let _guard = self.lock_current().await?;
         let mut store = self.subscriptions()?;
         let sub = store.get(id).cloned().ok_or(CoreError::NoSubscription)?;
         let fetched = match sub.kind {
@@ -534,7 +534,7 @@ impl ManagedCore {
 
     /// Makes subscription `id` the one the kernel runs.
     pub async fn switch(&self, id: &str) -> Result<Outcome, CoreError> {
-        let _guard = self.lock.lock().await;
+        let _guard = self.lock_current().await?;
         let mut store = self.subscriptions()?;
         let name = store
             .get(id)
@@ -560,7 +560,7 @@ impl ManagedCore {
     /// Gives subscription `id` another name. The name is only what the
     /// list shows: the files go by the id.
     pub async fn rename(&self, id: &str, name: &str) -> Result<Outcome, CoreError> {
-        let _guard = self.lock.lock().await;
+        let _guard = self.lock_current().await?;
         let mut store = self.subscriptions()?;
         let entry = store.get_mut(id).ok_or(CoreError::NoSubscription)?;
         name.trim().clone_into(&mut entry.name);
@@ -576,7 +576,7 @@ impl ManagedCore {
     /// Sets how many hours pass between the automatic updates of
     /// subscription `id`.
     pub async fn set_interval(&self, id: &str, hours: u32) -> Result<Outcome, CoreError> {
-        let _guard = self.lock.lock().await;
+        let _guard = self.lock_current().await?;
         let mut store = self.subscriptions()?;
         let entry = store.get_mut(id).ok_or(CoreError::NoSubscription)?;
         entry.interval_hours = hours;
@@ -591,7 +591,7 @@ impl ManagedCore {
 
     /// Turns the automatic update of subscription `id` on or off.
     pub async fn set_auto_update(&self, id: &str, on: bool) -> Result<Outcome, CoreError> {
-        let _guard = self.lock.lock().await;
+        let _guard = self.lock_current().await?;
         let mut store = self.subscriptions()?;
         let entry = store.get_mut(id).ok_or(CoreError::NoSubscription)?;
         entry.auto_update = on;
@@ -607,7 +607,7 @@ impl ManagedCore {
     /// Deletes subscription `id` and its files. The one in use stays: the
     /// kernel is running it.
     pub async fn remove(&self, id: &str) -> Result<Outcome, CoreError> {
-        let _guard = self.lock.lock().await;
+        let _guard = self.lock_current().await?;
         let mut store = self.subscriptions()?;
         let index = store
             .subscriptions

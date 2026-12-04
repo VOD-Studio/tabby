@@ -22,6 +22,7 @@ mod sysproxy;
 use std::{
     env,
     ffi::OsString,
+    fs::File,
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError, atomic::AtomicBool},
@@ -93,6 +94,10 @@ impl Paths {
 
     fn state(&self) -> PathBuf {
         self.root.join("state.toml")
+    }
+
+    fn lock(&self) -> PathBuf {
+        self.root.join("write.lock")
     }
 
     /// What the kernel is set up with, written by tabby.
@@ -288,9 +293,6 @@ pub struct ManagedCore {
     /// Where releases are looked up.
     release_api: String,
     target: Target,
-    /// Held across the operations that change the subscriptions, so that two
-    /// do not write the list at once.
-    lock: tokio::sync::Mutex<()>,
     /// Downloads subscriptions directly; a proxy gets a client of its own.
     http: reqwest::Client,
     /// What the nodes of a share-link subscription are tested with.
@@ -331,6 +333,7 @@ impl ManagedCore {
         runtime_dir: Option<PathBuf>,
     ) -> Result<Self> {
         let paths = Paths::new(data_dir);
+        let _guard = files::lock(&paths.lock()).wrap_err("cannot lock the managed core")?;
         let state = State::load_or_create(&paths.state())
             .wrap_err_with(|| format!("cannot use {}", paths.state().display()))?;
         let settings = CoreSettings::load(&paths.settings())
@@ -350,7 +353,6 @@ impl ManagedCore {
             mode: OnceCell::new(),
             release_api: install::API_BASE.to_owned(),
             target,
-            lock: tokio::sync::Mutex::new(()),
             http: profiles::subscription_http(None).wrap_err("cannot build HTTP client")?,
             delay_url: crate::config::DEFAULT_DELAY_URL.to_owned(),
             tun_dropped: AtomicBool::new(false),
@@ -406,13 +408,44 @@ impl ManagedCore {
             .clone()
     }
 
+    fn refresh_settings(&self) -> Result<(), CoreError> {
+        let saved = CoreSettings::load(&self.paths.settings())
+            .map_err(|err| CoreError::io("cannot read settings.toml", err))?;
+        *self.settings.lock().unwrap_or_else(PoisonError::into_inner) = saved;
+        Ok(())
+    }
+
+    async fn lock_current(&self) -> Result<File, CoreError> {
+        let path = self.paths.lock();
+        let guard = tokio::task::spawn_blocking(move || files::lock(&path))
+            .await
+            .map_err(io::Error::other)
+            .and_then(std::convert::identity)
+            .map_err(|err| CoreError::io("cannot lock the managed core", err))?;
+        self.refresh_settings()?;
+        Ok(guard)
+    }
+
+    fn lock_current_blocking(&self) -> Result<File, CoreError> {
+        let guard = files::lock(&self.paths.lock())
+            .map_err(|err| CoreError::io("cannot lock the managed core", err))?;
+        self.refresh_settings()?;
+        Ok(guard)
+    }
+
+    #[cfg(test)]
+    pub fn persist(&self, change: Persist) -> Result<bool, CoreError> {
+        let _guard = self.lock_current_blocking()?;
+        self.persist_locked(change)
+    }
+
     /// Writes a setting down, to be what the kernel is started with next
     /// time.
     ///
     /// The config file is made again too: a kernel started by the session
     /// at login runs from it as it is, with no tabby to write it. Returns
     /// whether enabling TUN also turned on DNS and needs a controller reload.
-    pub fn persist(&self, change: Persist) -> Result<bool, CoreError> {
+    fn persist_locked(&self, change: Persist) -> Result<bool, CoreError> {
         let enabling_tun = change == Persist::Tun(true);
         let settings = {
             let mut settings = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
@@ -437,8 +470,8 @@ impl ManagedCore {
         change: Persist,
     ) -> impl Future<Output = Result<bool, CoreError>> {
         let save = tokio::task::spawn_blocking(move || {
-            let _guard = self.lock.blocking_lock();
-            self.persist(change)
+            let _guard = self.lock_current_blocking()?;
+            self.persist_locked(change)
         });
         async move {
             save.await.map_err(|err| {
@@ -449,14 +482,14 @@ impl ManagedCore {
 
     /// Sets `key` of the `[dns]` overrides (or, with `None`, lets the
     /// subscription's own value stand), and writes it down like
-    /// [`ManagedCore::persist`].
+    /// the other persisted settings.
     ///
     /// The kernel checks the config it would be run with first
     /// (`mihomo -t`): a value it does not accept would otherwise be kept
     /// and stop the kernel from starting next time. Nothing is changed
     /// when it complains.
     pub async fn set_dns(&self, key: &str, value: Option<toml::Value>) -> Result<(), CoreError> {
-        let _guard = self.lock.lock().await;
+        let _guard = self.lock_current().await?;
         let mut next = self.settings();
         next.set_dns(key, value);
         let store = self.subscriptions()?;
@@ -481,7 +514,7 @@ impl ManagedCore {
     /// Writes the kernel's config file again from the subscription in use
     /// and the settings, for a kernel that is asked to read it again.
     pub async fn regenerate(&self) -> Result<(), CoreError> {
-        let _guard = self.lock.lock().await;
+        let _guard = self.lock_current().await?;
         self.write_config()
     }
 
@@ -537,6 +570,7 @@ impl ManagedCore {
     /// the kernel shipped with tabby first. `progress` hears what it is
     /// doing.
     pub async fn ensure_running(&self, progress: impl Fn(Step)) -> Result<(), CoreError> {
+        let _guard = self.lock_current().await?;
         match self.probe().await {
             Probe::Ready => return Ok(()),
             Probe::Foreign => return Err(CoreError::PortTaken(self.state.port)),
@@ -549,7 +583,7 @@ impl ManagedCore {
         progress(Step::Starting);
         self.seed().await?;
         let binary = self.binary()?;
-        self.regenerate().await?;
+        self.write_config()?;
         self.launch(&binary).await?;
         progress(Step::WaitingController);
         self.wait_ready().await
@@ -558,9 +592,10 @@ impl ManagedCore {
     /// Restarts the kernel on a freshly written config, and waits for its
     /// controller. A kernel shipped with a newer tabby is copied in first.
     pub async fn restart(&self) -> Result<(), CoreError> {
+        let _guard = self.lock_current().await?;
         self.seed().await?;
         let binary = self.binary()?;
-        self.regenerate().await?;
+        self.write_config()?;
         self.relaunch(&binary).await?;
         self.wait_ready().await
     }
@@ -610,7 +645,7 @@ impl ManagedCore {
     /// background while the error is read.
     async fn start_failed(&self) -> CoreError {
         let log = self.log_tail().await;
-        if let Err(err) = self.stop().await {
+        if let Err(err) = self.stop_locked().await {
             tracing::warn!("cannot stop the kernel that failed to start: {err}");
         }
         CoreError::StartFailed { log }
@@ -618,7 +653,7 @@ impl ManagedCore {
 
     /// The kernel process run without systemd, as `state.toml` has it.
     fn stored_process(&self) -> Option<supervisor::Process> {
-        let state = State::load_or_create(&self.paths.state()).ok()?;
+        let state = State::load(&self.paths.state()).ok()??;
         Some(supervisor::Process {
             pid: state.pid?,
             start: state.pid_start,

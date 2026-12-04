@@ -20,7 +20,7 @@ async fn a_background_setting_save_waits_for_config_work_and_reports_dns_from_th
     core.regenerate().await.unwrap();
     let before = fs::read_to_string(core.paths.config()).unwrap();
 
-    let current_config_work = core.lock.lock().await;
+    let current_config_work = core.lock_current().await.unwrap();
     let save = Arc::clone(&core).persist_background(Persist::Tun(true));
     assert_eq!(fs::read_to_string(core.paths.config()).unwrap(), before);
     drop(current_config_work);
@@ -29,6 +29,25 @@ async fn a_background_setting_save_waits_for_config_work_and_reports_dns_from_th
     let config = fs::read_to_string(core.paths.config()).unwrap();
     assert!(config.contains(r#""dns": {"enable":true}"#), "{config}");
     assert!(core.settings().tun.enable);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn independent_instances_merge_their_setting_writes_against_disk() {
+    let dir = scratch("shared-settings");
+    let port = free_port();
+    let recorder = systemd(port, Duration::ZERO);
+    let tui = Arc::new(core_at(&dir, port, &recorder, true));
+    let cli = Arc::new(core_at(&dir, port, &recorder, true));
+
+    let save_port = tui.persist_background(Persist::MixedPort(17891));
+    let save_mode = cli.persist_background(Persist::Mode("direct".to_owned()));
+    let (port, mode) = tokio::join!(save_port, save_mode);
+    port.unwrap();
+    mode.unwrap();
+
+    let saved = CoreSettings::load(&dir.join("core/settings.toml")).unwrap();
+    assert_eq!((saved.mixed_port, saved.mode.as_str()), (17891, "direct"));
     fs::remove_dir_all(dir).unwrap();
 }
 

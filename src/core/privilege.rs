@@ -300,7 +300,7 @@ impl ManagedCore {
             return;
         };
         if !may_manage_network(self.os, &*self.runner, &binary)
-            && self.persist(Persist::Tun(false)).is_ok()
+            && self.persist_locked(Persist::Tun(false)).is_ok()
         {
             self.tun_dropped.store(true, Ordering::SeqCst);
         }

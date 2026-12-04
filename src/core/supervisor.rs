@@ -250,7 +250,7 @@ impl ManagedCore {
             // The job is described anew, in case the kernel changed.
             Mode::Launchd(uid) => self.launchd_launch(uid, binary, Action::Restart).await,
             Mode::Fallback => {
-                self.stop().await?;
+                self.stop_locked().await?;
                 self.launch(binary).await
             }
         }
@@ -260,6 +260,11 @@ impl ManagedCore {
     /// asked to end first, so that it can clean up its routes, and killed
     /// if it does not (without systemd; a unit does that itself).
     pub async fn stop(&self) -> Result<(), CoreError> {
+        let _guard = self.lock_current().await?;
+        self.stop_locked().await
+    }
+
+    pub(super) async fn stop_locked(&self) -> Result<(), CoreError> {
         match self.mode().await {
             Mode::Systemd => {
                 if self.status().await == Status::Inactive {

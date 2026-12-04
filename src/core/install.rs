@@ -430,6 +430,7 @@ impl ManagedCore {
         release: &Release,
         progress: impl Fn(Step),
     ) -> Result<(), CoreError> {
+        let _guard = self.lock_current().await?;
         let asset = choose(release, &self.target)?;
         let bin = self.paths.bin();
         let dir = bin.parent().unwrap_or(Path::new("."));

@@ -216,6 +216,7 @@ impl ManagedCore {
     /// Turned on again while on (the port changed), it keeps what it was
     /// before the first time.
     pub async fn set_system_proxy(&self, on: bool, port: u16) -> Result<(), CoreError> {
+        let _guard = self.lock_current().await?;
         let Some(desktop) = self.desktop else {
             return Err(CoreError::NoDesktopProxy);
         };
