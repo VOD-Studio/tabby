@@ -5,6 +5,10 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+mod table;
+
+pub use table::{ConnectionRow, ConnectionTable};
+
 use crate::wire::{lenient_timestamp, null_as_default, serialize_timestamp};
 
 /// One `/connections` frame, also the reply of `GET /connections`: the

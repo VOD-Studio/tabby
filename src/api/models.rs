@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize};
-pub use tabby::connections::{Baseline, Connection, ConnectionSnapshot, ConnectionStats, Rate};
+pub use tabby::connections::{Baseline, ConnectionSnapshot, ConnectionStats, Rate};
 use tabby::wire::{lenient_timestamp, null_as_default, serialize_timestamp};
 
 use crate::format::natural_cmp;
@@ -600,6 +600,8 @@ impl Provider for RuleProvider {
 
 #[cfg(test)]
 mod tests {
+    use tabby::connections::Connection;
+
     use super::*;
 
     #[test]

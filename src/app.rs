@@ -11,6 +11,7 @@ use crossterm::event::{
 use futures_util::future::join_all;
 use jiff::{Timestamp, Zoned, civil};
 use ratatui::layout::{Position, Rect, Size};
+use tabby::connections::{ConnectionRow, ConnectionTable};
 use tokio::sync::mpsc;
 use tui_input::{Input, backend::crossterm::EventHandler};
 
@@ -20,8 +21,8 @@ use crate::{
         client::ApiClient,
         error::ApiError,
         models::{
-            self, Baseline, Configs, ConnectionSnapshot, ConnectionStats, CoreKind, Delay, GLOBAL,
-            Log, LogKind, LogLevel, Mode, Proxies, Proxy, ProxyProvider, Rate, Rule, RuleProvider,
+            Baseline, Configs, ConnectionSnapshot, ConnectionStats, CoreKind, Delay, GLOBAL, Log,
+            LogKind, LogLevel, Mode, Proxies, Proxy, ProxyProvider, Rate, Rule, RuleProvider,
             Traffic, Version, next_kernel_log_level,
         },
         stream::{Event as StreamEvent, Stream, Streams},
@@ -234,53 +235,6 @@ pub struct ProxiesView {
 /// kernel's default of one frame a second.
 const FRESH_FRAMES: u8 = 3;
 
-/// One row of the connections table.
-#[derive(Debug, Clone)]
-pub struct ConnectionRow {
-    pub connection: models::Connection,
-    /// What it moved since the frame before; `None` when it was not in that
-    /// frame, so there is nothing to measure against.
-    pub rate: Option<Rate>,
-    /// It appeared within the last [`FRESH_FRAMES`] frames.
-    pub fresh: bool,
-}
-
-impl ConnectionRow {
-    /// The name the table shows: the host, else the address it went to;
-    /// empty when the kernel gave neither.
-    pub fn host(&self) -> &str {
-        let metadata = &self.connection.metadata;
-        if metadata.host.is_empty() {
-            &metadata.destination_ip
-        } else {
-            &metadata.host
-        }
-    }
-
-    fn process(&self) -> &str {
-        &self.connection.metadata.process
-    }
-
-    /// Whether any field the filter looks at contains `needle`, which is
-    /// lowercase already.
-    fn matches(connection: &models::Connection, needle: &str) -> bool {
-        if needle.is_empty() {
-            return true;
-        }
-        let metadata = &connection.metadata;
-        [
-            &metadata.host,
-            &metadata.destination_ip,
-            &metadata.process,
-            &connection.rule,
-            &connection.rule_payload,
-        ]
-        .into_iter()
-        .chain(&connection.chains)
-        .any(|field| field.to_lowercase().contains(needle))
-    }
-}
-
 /// The columns the connections table can be ordered by, left to right as
 /// the table lays them out. The route is not one of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -386,7 +340,9 @@ impl ConnectionSort {
     fn sort(self, rows: &mut Vec<ConnectionRow>) {
         let number: fn(&ConnectionRow) -> Option<i128> = match self.column {
             SortColumn::Host => return self.sort_by_text(rows, ConnectionRow::host),
-            SortColumn::Process => return self.sort_by_text(rows, ConnectionRow::process),
+            SortColumn::Process => {
+                return self.sort_by_text(rows, |row| &row.connection.metadata.process);
+            }
             SortColumn::Up => |row| row.rate.map(|rate| i128::from(rate.up)),
             SortColumn::Down => |row| row.rate.map(|rate| i128::from(rate.down)),
             SortColumn::Total => {
@@ -450,18 +406,16 @@ pub struct ConnectionsView {
     /// The table, in `sort` order and unfiltered, as of the last frame it
     /// was updated for. `None` until the first frame, and again while the
     /// stream is down.
-    pub rows: Option<Vec<ConnectionRow>>,
+    pub table: ConnectionTable,
     /// When `rows` was taken. Durations count up to it rather than to the
     /// clock, so a paused table keeps still.
     pub as_of: Option<Timestamp>,
-    /// Index into [`ConnectionsView::visible`].
+    /// Index into [`ConnectionTable::visible`].
     pub cursor: usize,
     pub scroll: Scroll,
     /// The table stays as it is; frames only keep the baseline up to date.
     pub paused: bool,
     pub sort: ConnectionSort,
-    /// Case-insensitive substring one of a row's fields must contain.
-    pub filter: Input,
     /// The filter box has the keyboard.
     pub typing: bool,
     /// The connection in the detail popup, while it is open.
@@ -495,7 +449,7 @@ impl ConnectionsView {
             self.present_deferred();
         }
         // Everything is new then; lighting up the whole table says nothing.
-        let first = self.rows.is_none() && self.deferred.is_none();
+        let first = self.table.rows().is_none() && self.deferred.is_none();
         let (rates, baseline) = frame.rates(&self.baseline);
         let mut fresh = HashMap::new();
         for connection in &frame.connections {
@@ -529,7 +483,7 @@ impl ConnectionsView {
                 if defer
                     && (keeps_deferred_anchor || self.keeps_anchor(&latest.frame, &anchor.0)) =>
             {
-                self.rows = None;
+                self.table.set_rows(None);
                 self.deferred = Some(DeferredConnections { latest, anchor });
             }
             anchor => self.present_frame(latest, anchor),
@@ -537,7 +491,7 @@ impl ConnectionsView {
     }
 
     fn keeps_anchor(&self, frame: &ConnectionSnapshot, id: &str) -> bool {
-        let needle = self.filter.value().to_lowercase();
+        let needle = self.table.filter().value().to_lowercase();
         frame
             .connections
             .iter()
@@ -577,32 +531,19 @@ impl ConnectionsView {
                 None => detail.closed = true,
             }
         }
-        self.rows = Some(rows);
+        self.table.set_rows(Some(rows));
         self.as_of = Some(at);
         self.restore(anchor);
     }
 
-    /// The rows that pass the filter, in table order.
-    pub fn visible(&self) -> Vec<&ConnectionRow> {
-        let Some(rows) = &self.rows else {
-            return vec![];
-        };
-        let needle = self.filter.value().to_lowercase();
-        rows.iter()
-            .filter(|row| ConnectionRow::matches(&row.connection, &needle))
-            .collect()
-    }
-
     /// The connection under the cursor.
     pub fn selected_connection(&self) -> Option<&ConnectionRow> {
-        let visible = self.visible();
-        let last = visible.len().checked_sub(1)?;
-        visible.get(self.cursor.min(last)).copied()
+        self.table.selected(self.cursor)
     }
 
     /// The id and position of the connection under the cursor.
     fn anchor(&self) -> Option<(String, usize)> {
-        let visible = self.visible();
+        let visible = self.table.visible();
         let index = self.cursor.min(visible.len().checked_sub(1)?);
         Some((visible[index].connection.id.clone(), index))
     }
@@ -611,7 +552,7 @@ impl ConnectionsView {
     /// gone or filtered out, it stays at the same position, within the
     /// list.
     fn restore(&mut self, anchor: Option<(String, usize)>) {
-        let visible = self.visible();
+        let visible = self.table.visible();
         self.cursor = anchor
             .map_or(0, |(id, index)| {
                 visible
@@ -626,16 +567,14 @@ impl ConnectionsView {
     fn set_sort(&mut self, sort: ConnectionSort) {
         let anchor = self.anchor();
         self.sort = sort;
-        if let Some(rows) = &mut self.rows {
-            sort.sort(rows);
-        }
+        self.table.edit_rows(|rows| sort.sort(rows));
         self.restore(anchor);
     }
 
     /// Changes the filter, keeping the cursor on its row.
     fn edit_filter(&mut self, edit: impl FnOnce(&mut Input)) {
         let anchor = self.anchor();
-        edit(&mut self.filter);
+        self.table.edit_filter(edit);
         self.restore(anchor);
     }
 
@@ -652,9 +591,8 @@ impl ConnectionsView {
     fn remove(&mut self, closed: impl Fn(&str) -> bool) {
         self.present_deferred();
         let anchor = self.anchor();
-        if let Some(rows) = &mut self.rows {
-            rows.retain(|row| !closed(&row.connection.id));
-        }
+        self.table
+            .edit_rows(|rows| rows.retain(|row| !closed(&row.connection.id)));
         self.restore(anchor);
     }
 
@@ -662,10 +600,11 @@ impl ConnectionsView {
     /// popup's connection go with it. Pausing, the order and the filter are
     /// the user's settings and stay.
     fn reset(&mut self) {
+        self.table.set_rows(None);
         *self = Self {
             paused: self.paused,
             sort: self.sort,
-            filter: std::mem::take(&mut self.filter),
+            table: std::mem::take(&mut self.table),
             typing: self.typing,
             ..Self::default()
         };
@@ -3370,7 +3309,7 @@ impl App {
     fn move_in_connections(&mut self, movement: Move) {
         let half = (self.connections_capacity() / 2).max(1);
         let view = &mut self.connections_view;
-        let len = view.visible().len();
+        let len = view.table.visible().len();
         view.cursor = movement.apply(view.cursor, len, half);
         self.dirty = true;
     }
@@ -3400,7 +3339,7 @@ impl App {
         match self.page {
             Page::Proxies => Some(&self.proxies_view.filter),
             Page::Providers => Some(&self.providers_view.filter),
-            Page::Connections => Some(&self.connections_view.filter),
+            Page::Connections => Some(self.connections_view.table.filter()),
             Page::Rules => Some(&self.rules_view.filter),
             Page::Logs => Some(&self.logs_view.filter),
             // What is typed to import goes where the filter goes.
@@ -3537,6 +3476,7 @@ impl App {
             Target::Connection(id) => {
                 let view = &mut self.connections_view;
                 let Some(index) = view
+                    .table
                     .visible()
                     .iter()
                     .position(|row| row.connection.id == *id)
@@ -4362,11 +4302,11 @@ impl App {
     /// asked.
     fn ask_close_connections(&mut self) {
         let view = &self.connections_view;
-        let visible = view.visible();
+        let visible = view.table.visible();
         if visible.is_empty() {
             return;
         }
-        let filter = view.filter.value();
+        let filter = view.table.filter().value();
         let closing = if filter.is_empty() {
             Closing::All {
                 count: visible.len(),
@@ -4389,7 +4329,7 @@ impl App {
     /// connections may have ended meanwhile, and without a table there is
     /// nothing to go by.
     fn close_connections(&self, closing: Closing) {
-        let Some(rows) = &self.connections_view.rows else {
+        let Some(rows) = self.connections_view.table.rows() else {
             return;
         };
         match closing {
@@ -5098,7 +5038,7 @@ impl App {
             Page::Overview | Page::Settings => self.configs.is_none(),
             Page::Subscriptions => self.is_managed() && self.subscriptions_view.list.is_none(),
             Page::Proxies => self.proxies.is_none(),
-            Page::Connections => self.connections_view.rows.is_none(),
+            Page::Connections => self.connections_view.table.rows().is_none(),
             Page::Rules => self.rules_view.rows.is_none(),
             Page::Providers => self.providers_view.loading(),
             Page::Logs => self.logs_view.waiting(),
@@ -5409,9 +5349,10 @@ fn healthcheck_timeout(delay_timeout_ms: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::models::{Connection, ConnectionSnapshot, Memory};
+    use crate::api::models::{ConnectionSnapshot, Memory};
     use crate::core::{ManagedCore, Route, Step, testing};
     use std::sync::Arc;
+    use tabby::connections::Connection;
 
     /// 10 cards, 3 per row: the last row holds only card 9.
     const LEN: usize = 10;
@@ -6397,7 +6338,7 @@ mod tests {
         disconnect(&mut app, Stream::Connections);
         assert!(app.connections.is_none() && app.connection_history.is_empty());
         let view = &app.connections_view;
-        assert!(view.rows.is_none() && view.deferred.is_none());
+        assert!(view.table.rows().is_none() && view.deferred.is_none());
         assert!(view.baseline.is_empty() && view.fresh.is_empty());
         assert!(view.paused);
     }
@@ -6588,7 +6529,7 @@ mod tests {
     }
 
     fn rows(app: &App) -> &[ConnectionRow] {
-        app.connections_view.rows.as_deref().unwrap()
+        app.connections_view.table.rows().unwrap()
     }
 
     fn table_ids(app: &App) -> Vec<&str> {
@@ -6840,6 +6781,7 @@ mod tests {
 
     fn visible_ids(app: &App) -> Vec<&str> {
         app.connections_view
+            .table
             .visible()
             .into_iter()
             .map(|row| row.connection.id.as_str())
@@ -8629,7 +8571,7 @@ secret = "b-secret"
         assert!(app.rules_view.rows.is_none());
         assert!(app.reconnect.is_none() && !app.links.outage && app.links.up.is_empty());
         assert!(app.traffic.is_none() && app.connections.is_none());
-        assert!(app.connections_view.rows.is_none() && app.logs_view.entries.is_empty());
+        assert!(app.connections_view.table.rows().is_none() && app.logs_view.entries.is_empty());
         assert!(app.changing.is_empty());
         assert_eq!(toast_texts(&app), ["已切换到 b"]);
         assert_eq!(

@@ -6,10 +6,11 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Cell, Paragraph, Row, Table, TableState},
 };
+use tabby::connections::ConnectionRow;
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    app::{App, ConnectionRow, ConnectionSort, Detail, SortColumn},
+    app::{App, ConnectionSort, Detail, SortColumn},
     format,
     ui::{
         COMPACT_WIDTH,
@@ -174,12 +175,12 @@ fn register_hits(
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme;
     let view = &app.connections_view;
-    let Some(rows) = &view.rows else {
+    let Some(rows) = view.table.rows() else {
         states::loading(frame, area, app, "等待连接数据…");
         return;
     };
-    let visible = view.visible();
-    let filter = view.filter.value();
+    let visible = view.table.visible();
+    let filter = view.table.filter().value();
 
     let status = if view.paused {
         Span::styled(

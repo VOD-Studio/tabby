@@ -170,7 +170,7 @@ fn page_hints(app: &App) -> Vec<Hint> {
             hint("x", "关闭"),
             hint(
                 "X",
-                if app.connections_view.filter.value().is_empty() {
+                if app.connections_view.table.filter().value().is_empty() {
                     "全部关闭"
                 } else {
                     "关闭匹配"
