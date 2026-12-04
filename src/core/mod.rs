@@ -605,6 +605,20 @@ impl ManagedCore {
         self.status().await.running()
     }
 
+    /// Applies the config file already on disk, or leaves it for the next
+    /// start when there is no running kernel.
+    pub async fn reload_if_running(&self) -> Result<bool, ApiError> {
+        match self.client.version().await {
+            Ok(version) if version.kind() == CoreKind::Mihomo => {
+                self.client.reload_config().await?;
+                Ok(true)
+            }
+            Ok(_) => Err(ApiError::Decode("not a mihomo controller".to_owned())),
+            Err(ApiError::Connect(_)) if !self.alive().await => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
     fn write_config(&self) -> Result<(), CoreError> {
         // A kernel without the capabilities cannot run a TUN, whatever the
         // settings say.

@@ -1,18 +1,22 @@
 //! Non-interactive entry points for scripts and agents.
 
 mod controller;
+mod managed;
 
 use std::{
     io::{self, Write},
     process::ExitCode,
+    sync::Arc,
 };
 
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
     api::{client::ApiClient, error::ApiError},
     config::{Config, Dirs, Overrides},
+    core::{CoreError, ManagedCore},
     ui::text,
 };
 
@@ -35,14 +39,33 @@ pub enum Command {
     /// 查看或关闭连接
     #[command(subcommand)]
     Connections(controller::Connections),
+    /// 管理 Tabby 托管的 mihomo 内核
+    #[command(subcommand)]
+    Core(managed::Core),
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum Switch {
+    #[value(alias = "true")]
+    On,
+    #[value(alias = "false")]
+    Off,
+}
+
+impl Switch {
+    fn enabled(self) -> bool {
+        matches!(self, Self::On)
+    }
 }
 
 type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 struct Error {
     code: &'static str,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<Value>,
 }
 
 impl Error {
@@ -50,11 +73,36 @@ impl Error {
         Self {
             code,
             message: message.into(),
+            details: None,
         }
+    }
+
+    fn with_details(mut self, details: Value) -> Self {
+        self.details = Some(details);
+        self
     }
 
     fn config(err: &color_eyre::Report) -> Self {
         Self::new("CONFIG_ERROR", err.to_string())
+    }
+}
+
+impl From<CoreError> for Error {
+    fn from(err: CoreError) -> Self {
+        let code = match err {
+            CoreError::NoBinary { .. } => "CORE_BINARY_MISSING",
+            CoreError::PortTaken(_) => "PORT_TAKEN",
+            CoreError::StartFailed { .. } => "CORE_START_FAILED",
+            CoreError::NoSubscription => "NOT_FOUND",
+            CoreError::ActiveSubscription => "ACTIVE_SUBSCRIPTION",
+            CoreError::AgeKeyNeeded | CoreError::Age(_) => "AGE_KEY_REQUIRED",
+            CoreError::Fetch(_) | CoreError::Download(_) => "DOWNLOAD_FAILED",
+            CoreError::Invalid(_) | CoreError::UnsupportedProfile => "INVALID_CORE_CONFIG",
+            CoreError::NeedsServiceManager => "SERVICE_MANAGER_UNAVAILABLE",
+            CoreError::NoDesktopProxy => "SYSTEM_PROXY_UNAVAILABLE",
+            _ => "CORE_ERROR",
+        };
+        Self::new(code, text::core_title(&err))
     }
 }
 
@@ -84,10 +132,7 @@ pub async fn run(command: Command, overrides: &Overrides, compact: bool) -> Exit
         },
         Err(err) => {
             if compact {
-                let _ = print(
-                    &json!({ "ok": false, "error": { "code": err.code, "message": err.message } }),
-                    true,
-                );
+                let _ = print(&json!({ "ok": false, "error": err }), true);
             } else {
                 let _ = writeln!(io::stderr(), "{}（{}）", err.message, err.code);
             }
@@ -110,11 +155,16 @@ fn print(value: &Value, compact: bool) -> io::Result<()> {
 async fn execute(command: Command, overrides: &Overrides, dirs: Option<&Dirs>) -> Result<Value> {
     let path = dirs.map(Dirs::config_file);
     let mut file = Config::load(path.as_deref()).map_err(|err| Error::config(&err))?;
+    let data = dirs.map(|dirs| dirs.data.as_path());
+    let command = match command {
+        Command::Core(command) => return command.run(&file, data).await,
+        command => command,
+    };
     if let Some(dirs) = dirs {
         file.load_last_controller(&dirs.last_controller_file());
     }
     let settings = file
-        .resolve_headless(overrides, dirs.map(|dirs| dirs.data.as_path()))
+        .resolve_headless(overrides, data)
         .map_err(|err| Error::config(&err))?;
     let client = ApiClient::new(&settings.url, settings.secret.as_deref())
         .map_err(|err| Error::config(&err))?;
@@ -128,7 +178,22 @@ async fn execute(command: Command, overrides: &Overrides, dirs: Option<&Dirs>) -
         Command::Rules(controller::Rules::List) => Ok(json!(client.rules().await?)),
         Command::Providers(command) => command.run(&client).await,
         Command::Connections(command) => command.run(&client).await,
+        Command::Core(_) => unreachable!("managed commands are dispatched before controller setup"),
     }
+}
+
+fn managed_core(file: &Config, data: Option<&std::path::Path>) -> Result<Arc<ManagedCore>> {
+    file.make_core(data)
+        .map_err(|err| Error::config(&err))?
+        .map(Arc::new)
+        .ok_or_else(|| Error::new("MANAGED_CORE_REQUIRED", "请先在 config.toml 添加 [core]"))
+}
+
+async fn apply_saved(core: &ManagedCore, details: Value) -> Result<Value> {
+    let applied = core.reload_if_running().await.map_err(|err| {
+        Error::new("RELOAD_FAILED", text::describe(&err)).with_details(details.clone())
+    })?;
+    Ok(json!({ "saved": true, "applied": applied, "change": details }))
 }
 
 #[cfg(test)]

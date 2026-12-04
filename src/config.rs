@@ -635,8 +635,17 @@ impl Config {
     /// Makes the managed core when the file has a `[core]` table, with its
     /// files in `data_dir`.
     pub fn open_core(&mut self, data_dir: Option<&Path>) -> Result<()> {
+        self.managed = self.make_core(data_dir)?.map(Arc::new);
+        Ok(())
+    }
+
+    pub fn has_core(&self) -> bool {
+        self.core.is_some()
+    }
+
+    pub fn make_core(&self, data_dir: Option<&Path>) -> Result<Option<ManagedCore>> {
         let Some(core) = &self.core else {
-            return Ok(());
+            return Ok(None);
         };
         let dir = data_dir.ok_or_else(|| eyre!("cannot find a data directory for [core]"))?;
         let delay_url = self
@@ -645,9 +654,7 @@ impl Config {
             .clone()
             .filter(|url| !url.is_empty())
             .unwrap_or_else(|| DEFAULT_DELAY_URL.to_owned());
-        let core = ManagedCore::open(core.binary.clone(), dir, &delay_url)?;
-        self.managed = Some(Arc::new(core));
-        Ok(())
+        ManagedCore::open(core.binary.clone(), dir, &delay_url).map(Some)
     }
 
     fn named_profile(&self, name: &str) -> Option<Chosen<'_>> {

@@ -102,7 +102,7 @@ pub enum Mode {
     },
 }
 
-fn parse_mode(value: &str) -> std::result::Result<ProxyMode, &'static str> {
+pub(super) fn parse_mode(value: &str) -> std::result::Result<ProxyMode, &'static str> {
     ProxyMode::parse(value).ok_or("请使用 rule、global 或 direct")
 }
 
