@@ -4,7 +4,7 @@
   <img src="docs/mascot.png" alt="tabby 吉祥物：抱着终端的橘猫" width="240">
 </p>
 
-终端里的 [mihomo](https://github.com/MetaCubeX/mihomo)（Clash.Meta）中文控制台。支持 Linux 与 macOS，可连接现有内核，也可托管 mihomo。
+终端里的 [Mahoro](https://github.com/VOD-Studio/mahoro) / [mihomo](https://github.com/MetaCubeX/mihomo)（Clash.Meta）中文控制台。支持 Linux 与 macOS，可连接现有内核，也可托管 Mahoro 或 mihomo。
 
 [官网](https://vod-studio.github.io/tabby/) · [中文文档](https://vod-studio.github.io/tabby/docs/)
 
@@ -23,12 +23,12 @@
 
 | 方式 | 安装 |
 | ---- | ---- |
-| 发布包 | 从 [Releases](https://github.com/VOD-Studio/tabby/releases) 下载。`-with-mihomo` 包附带内核 |
+| 发布包 | 从 [Releases](https://github.com/VOD-Studio/tabby/releases) 下载。`-with-mahoro` / `-with-mihomo` 包附带对应内核 |
 | Homebrew | `brew install vod-studio/tabby/tabby-mihomo`，自动安装对应平台的预编译包 |
 | Arch Linux | 使用 [`PKGBUILD`](packaging/arch/PKGBUILD)：`cd packaging/arch && makepkg -si` |
 | 源码 | 使用当前稳定版 Rust，克隆仓库后执行 `cargo install --locked --path .` |
 
-Homebrew 与 Arch 包不附带内核，可由 tabby 下载或另行安装 `mihomo`。Arch 包与 Tabby 终端共用 `/usr/bin/tabby`，不能共存。
+Homebrew 与 Arch 包不附带内核，可由 tabby 下载或另行安装 `mahoro` / `mihomo`。Arch 包与 Tabby 终端共用 `/usr/bin/tabby`，不能共存。
 
 <details>
 <summary>发布包校验与解压</summary>
@@ -36,8 +36,8 @@ Homebrew 与 Arch 包不附带内核，可由 tabby 下载或另行安装 `mihom
 下载同一版本的 `SHA256SUMS`，将下面的 `archive` 替换为所下载的文件名。校验通过后解压，确保 `~/.local/bin` 在 `PATH` 中。
 
 ```sh
-# Linux x86_64，带 mihomo
-archive='tabby-0.4.0-x86_64-unknown-linux-gnu-with-mihomo.tar.gz'
+# Linux x86_64，带 mahoro（也可选择 -with-mihomo）
+archive='tabby-0.5.1-x86_64-unknown-linux-gnu-with-mahoro.tar.gz'
 awk -v archive="$archive" '$2 == archive' SHA256SUMS | sha256sum --check -
 ```
 
@@ -70,6 +70,7 @@ tabby profiles list --json
 tabby --profile core status --json
 tabby --profile core proxies list --json
 tabby --profile core proxies select --group '节点选择' --node '香港 01' --json
+tabby --profile core proxies unfix --group '智能选路' --json
 tabby --profile core connections list --json
 tabby --profile core logs --level warning --follow --limit 10
 ```
@@ -147,10 +148,11 @@ bg = "#16161e"
 default = "core"
 
 [core]
-# binary = "/usr/bin/mihomo"  # 可选，指定自行管理的内核
+# kind = "mahoro"             # 默认 mahoro；设为 "mihomo" 可回退使用 mihomo
+# binary = "/usr/bin/mahoro"  # 可选，指定自行管理的内核
 ```
 
-省略 `binary` 时，Tabby 优先使用数据目录里的 `mihomo`（也会将随包内核复制到这里），其次查找 `PATH`。找不到内核时会询问是否下载。设置页可管理内核升级、TUN、DNS、登录启动与系统代理。
+省略 `binary` 时，Tabby 默认托管 `mahoro`（设 `kind = "mihomo"` 可切回 `mihomo`），优先使用数据目录里的 `core/bin/<内核>`（也会将随包内核复制到这里），其次查找 `PATH` 中对应的可执行文件。找不到内核时会询问是否下载。设置页可管理内核升级、TUN、DNS、登录启动与系统代理。
 
 退出 Tabby 后，托管内核会继续运行。需要停止时，在设置页选择「停止内核」。默认 Mixed 端口为 `7890`，运行多个客户端时应使用不同端口，并只在一套内核上启用 TUN 自动路由。
 
@@ -184,7 +186,7 @@ default = "core"
 
 ## 兼容性与排障
 
-- 推荐使用 mihomo。原版 Clash 仅支持通用功能，不支持的操作会禁用；兼容性仅由样本与单元测试覆盖。
+- 推荐使用 Mahoro 或 mihomo。原版 Clash 仅支持通用功能，不支持的操作会禁用；兼容性仅由样本与单元测试覆盖。
 - 最小终端尺寸为 50×15，小窗口会自动简化布局。控制器不可达时按 `r` 重试，或按 `P` 切换配置。
 - Tabby 自身日志位于 `$XDG_STATE_HOME/tabby/tabby.log`（Linux 默认 `~/.local/state/tabby/tabby.log`，macOS 默认在数据目录）。用 `RUST_LOG=tabby=debug tabby` 开启调试日志。界面的「日志」页显示内核实时日志。托管内核无法启动时，可按启动方式查阅 [journal 或 `core.log`](https://vod-studio.github.io/tabby/docs/troubleshooting/#去哪里看日志)。
 
@@ -213,4 +215,4 @@ make bench BENCH_ARGS='--baseline before'       # 修改后
 
 ## 许可证
 
-[MIT](LICENSE)。mihomo 是独立程序，遵循 GPL-3.0；`with-mihomo` 发布包里的那份未经修改，许可证与源码说明在 `share/licenses/tabby/mihomo/`。Rust 依赖的许可证见 `share/licenses/tabby/THIRD-PARTY-LICENSES`。
+[MIT](LICENSE)。Mahoro 与 mihomo 均为独立程序，遵循 GPL-3.0；`-with-mahoro` / `-with-mihomo` 发布包里的内核未经修改，许可证与源码说明分别在 `share/licenses/tabby/mahoro/` 与 `share/licenses/tabby/mihomo/`。Rust 依赖的许可证见 `share/licenses/tabby/THIRD-PARTY-LICENSES`。

@@ -3,7 +3,7 @@ title: 托管 mihomo
 description: 让 Tabby 启动 mihomo，导入第一份订阅并确认代理是否可用。
 ---
 
-Tabby 的托管模式可以启动、停止和管理自己的 mihomo。已有其他客户端时，先确认 Mixed 端口可用，并让同一台机器的 TUN 路由由一套内核负责。
+Tabby 的托管模式可以启动、停止和管理自己的内核，默认使用 Mahoro，也可切换回 mihomo。已有其他客户端时，先确认 Mixed 端口可用，并让同一台机器的 TUN 路由由一套内核负责。
 
 ## 1. 启用托管模式
 
@@ -13,12 +13,13 @@ Tabby 的托管模式可以启动、停止和管理自己的 mihomo。已有其�
 default = "core"
 
 [core]
-# binary = "/绝对路径/mihomo"
+# kind = "mahoro"            # 默认 mahoro；设为 "mihomo" 回退使用 mihomo
+# binary = "/绝对路径/mahoro"
 ```
 
 ## 2. 启动内核
 
-运行 `tabby --profile core`。Tabby 会接入已在运行的托管内核，或寻找并启动可用的 `mihomo`。找不到时，按界面提示确认下载。启动成功后，概览会显示内核版本和代理模式。没有启用订阅时使用内置的直连配置，Mixed 端口默认为 `7890`。
+运行 `tabby --profile core`。Tabby 会接入已在运行的托管内核，或寻找并启动可用的 `mahoro`（`kind = "mihomo"` 时为 `mihomo`）。找不到时，按界面提示确认下载。启动成功后，概览会显示内核版本和代理模式。没有启用订阅时使用内置的直连配置，Mixed 端口默认为 `7890`。
 
 ## 3. 导入并切换订阅
 

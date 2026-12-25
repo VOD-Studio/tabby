@@ -36,9 +36,10 @@ url = "https://mihomo.example.net"
 [theme_overrides]
 accent = "#c56e4e"
 
-# 需要托管时取消 [core] 的注释。binary 可省略
+# 需要托管时取消 [core] 的注释。kind 默认 mahoro，也可设为 mihomo；binary 可省略
 # [core]
-# binary = "/absolute/path/to/mihomo"
+# kind = "mahoro"
+# binary = "/absolute/path/to/mahoro"
 ```
 
 没有配置文件时，Tabby 使用内置默认值。配置文件中的 TOML 格式有误时，Tabby 会在进入界面前报错。`default` 指定默认启动配置。添加 `[core]` 后可选用保留配置名 `core` 来托管内核。`[profiles.core]` 会导致配置报错。

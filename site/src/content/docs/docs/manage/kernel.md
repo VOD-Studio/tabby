@@ -7,11 +7,11 @@ description: 查看内核来源，管理托管 mihomo 的启动、停止、升�
 
 ## 内核从哪里来
 
-Tabby 依次检查以下来源。
+`[core].kind` 决定托管的内核类型：默认 `"mahoro"`，可设为 `"mihomo"` 回退。Tabby 按对应类型依次检查以下来源。
 
 1. `[core].binary` 指定的内核。若设置了这个路径，Tabby 会使用它，路径错误时会报错。
-2. Tabby 数据目录的 `core/bin/mihomo`。使用随包内核时，Tabby 会先把它复制到该目录。
-3. 从 `PATH` 找到的 `mihomo`。
+2. Tabby 数据目录的 `core/bin/mahoro`（`kind = "mihomo"` 时为 `core/bin/mihomo`）。使用随包内核时，Tabby 会先把它复制到该目录。
+3. 从 `PATH` 找到的同名可执行文件（`mahoro` 或 `mihomo`）。
 4. 前几项均未提供内核时，Tabby 会查询可下载的版本并询问是否安装。
 
 「设置 → 托管内核 → 内核」显示当前使用的内核路径。安装在数据目录里的内核由 Tabby 管理。手动指定或来自 `PATH` 的内核由原安装方式负责升级。
