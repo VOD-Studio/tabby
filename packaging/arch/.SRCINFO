@@ -1,6 +1,6 @@
 pkgbase = tabby-mihomo
 	pkgdesc = Terminal UI for the mihomo (Clash.Meta) kernel
-	pkgver = 0.5.1
+	pkgver = 0.6.0
 	pkgrel = 1
 	url = https://github.com/VOD-Studio/tabby
 	arch = x86_64
@@ -16,7 +16,7 @@ pkgbase = tabby-mihomo
 	conflicts = tabby
 	conflicts = tabby-bin
 	options = !lto
-	source = tabby-0.5.1.tar.gz::https://github.com/VOD-Studio/tabby/archive/refs/tags/v0.5.1.tar.gz
-	sha256sums = 6c2e7c385275c905f2ace67c4c02d7cdba5902e07d6b6b0f3d9006a8caa644a4
+	source = tabby-0.6.0.tar.gz::https://github.com/VOD-Studio/tabby/archive/refs/tags/v0.6.0.tar.gz
+	sha256sums = 3b96e469d419b831d179cf8d6c18d1a369224efa2e9e9746fea3bceb62a8bba7
 
 pkgname = tabby-mihomo
