@@ -258,9 +258,10 @@ fn render_kernel(frame: &mut Frame, area: Rect, app: &App, configs: &Configs) {
         Some(Ok(version)) => {
             let core = match version.kind() {
                 CoreKind::Mihomo => "mihomo",
+                CoreKind::Mahoro => "mahoro",
                 CoreKind::Clash => "Clash",
             };
-            (format!("{core} {}", version.version), theme.fg)
+            (format!("{core} {}", version.display_version()), theme.fg)
         }
         _ => (NO_VALUE.to_owned(), theme.muted),
     };
@@ -393,6 +394,10 @@ fn render_cards(frame: &mut Frame, area: Rect, app: &App) {
         app.memory
             .map_or(Reading::Missing(NO_VALUE), Reading::Bytes)
     };
+    let process = match app.core_kind() {
+        Some(CoreKind::Mahoro) => "mahoro 进程",
+        _ => "mihomo 进程",
+    };
     render_card(
         frame,
         memory,
@@ -401,7 +406,7 @@ fn render_cards(frame: &mut Frame, area: Rect, app: &App) {
             label: "内存占用",
             color: theme.c4,
             reading,
-            subtitle: "mihomo 进程".to_owned(),
+            subtitle: process.to_owned(),
             samples: app.memory_history.iter().copied(),
         },
     );

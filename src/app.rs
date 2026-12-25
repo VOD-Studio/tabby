@@ -2817,7 +2817,7 @@ impl App {
     /// fetch waits for the `/version` reply that tells.
     fn fetch_rule_providers(&mut self, refetch: bool) {
         match self.core_kind() {
-            Some(CoreKind::Mihomo) => {
+            Some(kind) if kind.supports_meta() => {
                 self.deferred_rule_providers = None;
                 self.rule_provider_fetches += 1;
                 let seq = self.rule_provider_fetches;
@@ -2829,7 +2829,7 @@ impl App {
                     })
                 });
             }
-            Some(CoreKind::Clash) => {}
+            Some(_) => {}
             None => self.deferred_rule_providers = Some(refetch),
         }
     }
@@ -4431,8 +4431,8 @@ impl App {
         let refreshed = std::mem::take(&mut self.refreshing);
         match &result {
             Ok(version) => {
-                // Memory is a mihomo endpoint; Clash has no such route.
-                if version.kind() == CoreKind::Mihomo {
+                // Memory is a mihomo/mahoro endpoint; Clash has no such route.
+                if version.kind().supports_meta() {
                     self.streams.start(Stream::Memory);
                 }
                 if self.reconnect.take().is_some() {
@@ -4458,12 +4458,12 @@ impl App {
         self.version = Some(result);
         // Rule providers wait to know the kernel; Clash has none.
         match self.core_kind() {
-            Some(CoreKind::Mihomo) => {
+            Some(kind) if kind.supports_meta() => {
                 if let Some(refetch) = self.deferred_rule_providers.take() {
                     self.fetch_rule_providers(refetch);
                 }
             }
-            Some(CoreKind::Clash) => {
+            Some(_) => {
                 self.deferred_rule_providers = None;
                 self.providers_view.rules = None;
             }
@@ -5085,9 +5085,9 @@ impl App {
             || (view.rules.is_none() && self.rule_providers_supported())
     }
 
-    /// Whether the kernel is mihomo (group delay tests and the like need it).
+    /// Whether the kernel supports mihomo (Meta) endpoints (mihomo or mahoro).
     pub fn is_mihomo(&self) -> bool {
-        matches!(&self.version, Some(Ok(version)) if version.kind() == CoreKind::Mihomo)
+        matches!(&self.version, Some(Ok(version)) if version.kind().supports_meta())
     }
 
     fn record_delay(&mut self, name: &str, delay: Delay) {
@@ -12439,5 +12439,37 @@ secret = "b-secret"
         assert!(!asking_age_key(&app) && !app.typing());
         assert_eq!(app.subscriptions_view.visible().len(), 3);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_mahoro_controller_shows_its_own_identity_and_unlocks_meta_features() {
+        let (mut app, _rx) = app_without_controller();
+        app.set_page(Page::Providers);
+        assert_eq!(app.rule_provider_fetches, 0);
+
+        app.handle_msg(Msg::Version(Ok(Version {
+            version: "mahoro-v1.19.35".to_owned(),
+            meta: true,
+        })));
+        app.handle_msg(Msg::Configs {
+            seq: 1,
+            refetch: false,
+            result: Ok(Configs {
+                mode: "rule".to_owned(),
+                mixed_port: Some(7890),
+                ..Configs::default()
+            }),
+        });
+
+        assert_eq!(app.core_kind(), Some(CoreKind::Mahoro));
+        assert!(app.is_mihomo());
+        assert!(app.streams.started(Stream::Memory));
+        assert_eq!(app.rule_provider_fetches, 1);
+
+        app.set_page(Page::Overview);
+        let screen = screen_text(&app, 100, 32);
+        assert!(screen.contains("mahoro v1.19.35"), "{screen}");
+        assert!(!screen.contains("mihomo mahoro-"), "{screen}");
+        assert!(screen.contains("mahoro 进程"), "{screen}");
     }
 }

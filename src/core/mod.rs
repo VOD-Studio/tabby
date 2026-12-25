@@ -35,7 +35,7 @@ use color_eyre::{Result, eyre::WrapErr};
 use tokio::sync::OnceCell;
 
 use crate::{
-    api::{client::ApiClient, error::ApiError, models::CoreKind},
+    api::{client::ApiClient, error::ApiError},
     os::Os,
 };
 pub use encrypted::Fault;
@@ -620,7 +620,7 @@ impl ManagedCore {
     /// start when there is no running kernel.
     pub async fn reload_if_running(&self) -> Result<bool, ApiError> {
         match self.client.version().await {
-            Ok(version) if version.kind() == CoreKind::Mihomo => {
+            Ok(version) if version.kind().supports_meta() => {
                 self.client.reload_config().await?;
                 Ok(true)
             }
@@ -639,7 +639,7 @@ impl ManagedCore {
 
     async fn probe(&self) -> Probe {
         match self.client.version().await {
-            Ok(version) if version.kind() == CoreKind::Mihomo => Probe::Ready,
+            Ok(version) if version.kind().supports_meta() => Probe::Ready,
             Err(ApiError::Connect(_) | ApiError::Timeout) => Probe::Down,
             // Something answered, and it is not the managed kernel: it
             // rejected the secret, or it is not mihomo at all.

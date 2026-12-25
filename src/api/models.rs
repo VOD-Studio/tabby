@@ -11,10 +11,28 @@ use crate::format::natural_cmp;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoreKind {
     Mihomo,
+    Mahoro,
     Clash,
 }
 
-/// `GET /version`. Only mihomo reports `meta: true`.
+impl CoreKind {
+    /// Whether this kernel exposes the mihomo (Meta) controller endpoints.
+    pub fn supports_meta(self) -> bool {
+        matches!(self, Self::Mihomo | Self::Mahoro)
+    }
+
+    /// Lowercase display name of the kernel.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mihomo => "mihomo",
+            Self::Mahoro => "mahoro",
+            Self::Clash => "clash",
+        }
+    }
+}
+
+/// `GET /version`. Mihomo and Mahoro report `meta: true`; Mahoro prefixes its
+/// version string with `mahoro-`.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Version {
@@ -24,11 +42,21 @@ pub struct Version {
 
 impl Version {
     pub fn kind(&self) -> CoreKind {
-        if self.meta {
-            CoreKind::Mihomo
-        } else {
+        if !self.meta {
             CoreKind::Clash
+        } else if self.version.starts_with("mahoro-") {
+            CoreKind::Mahoro
+        } else {
+            CoreKind::Mihomo
         }
+    }
+
+    /// Version text without the `mahoro-` prefix Mahoro includes in `/version`.
+    pub fn display_version(&self) -> &str {
+        self.version
+            .strip_prefix("mahoro-")
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(&self.version)
     }
 }
 
@@ -628,6 +656,27 @@ mod tests {
         let tun = configs.tun.unwrap();
         assert!(!tun.enable);
         assert_eq!((tun.stack.as_str(), tun.device.as_str()), ("Mips", ""));
+    }
+
+    #[test]
+    fn parses_mahoro_version_and_strips_brand_prefix() {
+        let version: Version =
+            serde_json::from_str(r#"{"meta":true,"version":"mahoro-v1.19.35"}"#).unwrap();
+        assert_eq!(version.kind(), CoreKind::Mahoro);
+        assert!(version.kind().supports_meta());
+        assert_eq!(version.kind().name(), "mahoro");
+        assert_eq!(version.display_version(), "v1.19.35");
+
+        // An empty suffix after `mahoro-` keeps the raw string instead of blanking out.
+        let bare: Version = serde_json::from_str(r#"{"meta":true,"version":"mahoro-"}"#).unwrap();
+        assert_eq!(bare.kind(), CoreKind::Mahoro);
+        assert_eq!(bare.display_version(), "mahoro-");
+
+        // Without `meta: true` it still reads as original Clash.
+        let non_meta: Version =
+            serde_json::from_str(r#"{"meta":false,"version":"mahoro-v1.19.35"}"#).unwrap();
+        assert_eq!(non_meta.kind(), CoreKind::Clash);
+        assert!(!non_meta.kind().supports_meta());
     }
 
     #[test]

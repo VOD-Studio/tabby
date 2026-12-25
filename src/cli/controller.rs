@@ -4,10 +4,7 @@ use clap::{Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
 use crate::{
-    api::{
-        client::ApiClient,
-        models::{CoreKind, Mode as ProxyMode},
-    },
+    api::{client::ApiClient, models::Mode as ProxyMode},
     config::Settings,
 };
 
@@ -215,7 +212,7 @@ impl Connections {
 }
 
 pub(super) async fn require_mihomo(client: &ApiClient) -> Result<()> {
-    if client.version().await?.kind() == CoreKind::Mihomo {
+    if client.version().await?.kind().supports_meta() {
         Ok(())
     } else {
         Err(Error::new("UNSUPPORTED_CORE", "此命令需要 mihomo 内核"))

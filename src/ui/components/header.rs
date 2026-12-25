@@ -8,7 +8,6 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    api::models::CoreKind,
     app::{App, Connection},
     format,
 };
@@ -115,12 +114,12 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     let core = match &app.version {
         Some(Ok(version)) => {
-            let core = match version.kind() {
-                CoreKind::Mihomo => "mihomo",
-                CoreKind::Clash => "clash",
-            };
             let managed = if app.is_managed() { " · 托管" } else { "" };
-            format!("{core} {}{managed}", version.version)
+            format!(
+                "{} {}{managed}",
+                version.kind().name(),
+                version.display_version()
+            )
         }
         _ => String::new(),
     };
