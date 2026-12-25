@@ -36,7 +36,7 @@ pub enum CorePhase {
     Stopped,
 }
 
-/// Jobs installed with the systemd user manager or launchd.
+/// The user's settings for systemd or launchd jobs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionJobs {
     pub supported: bool,
@@ -95,8 +95,8 @@ pub enum CoreEvent {
     Setcap(Result<Graphical, CoreError>),
     /// The capabilities are set and the kernel started again, or not.
     Authorized(Result<(), CoreError>),
-    /// Which jobs are installed for this user.
-    SessionJobs(SessionJobs),
+    /// Session settings and any failure to apply the subscription schedule.
+    SessionJobs(SessionJobs, Option<CoreError>),
     /// The `登录时启动` row ended: whether it is on now.
     LoginStarted(Result<bool, CoreError>),
     /// The `后台更新订阅` row ended: whether it is on now.
@@ -250,7 +250,7 @@ impl App {
             CoreEvent::SystemProxy(_)
             | CoreEvent::SystemProxySet(_)
             | CoreEvent::ProxyDangling(_)
-            | CoreEvent::SessionJobs(_)
+            | CoreEvent::SessionJobs(..)
             | CoreEvent::BackgroundUpdatesSet(_)
             | CoreEvent::LoginStarted(_) => self.on_session(event),
             CoreEvent::Dns { key, result } => self.on_dns(key, result),
@@ -450,7 +450,12 @@ impl App {
     /// Changes to the user's scheduled jobs and desktop proxy.
     fn on_session(&mut self, event: CoreEvent) {
         match event {
-            CoreEvent::SessionJobs(state) => self.session_jobs = Some(state),
+            CoreEvent::SessionJobs(state, error) => {
+                self.session_jobs = Some(state);
+                if let Some(err) = error {
+                    self.schedule_failed(&err);
+                }
+            }
             CoreEvent::LoginStarted(result) => {
                 let on = self.switched(Setting::LoginStart, result, [
                     "内核不再在登录时启动",
@@ -537,14 +542,21 @@ impl App {
         }
     }
 
-    /// Reads the session jobs together: they need the same manager.
+    /// The schedule is optional: a failure must not stop the managed core.
+    pub(super) fn schedule_failed(&mut self, err: &CoreError) {
+        tracing::warn!("cannot apply the subscription schedule: {err}");
+        self.toast(ToastKind::Error, failure("后台更新订阅设置未生效", err));
+    }
+
     fn check_session_jobs(&self) {
         self.spawn_core(|core, _| async move {
-            CoreEvent::SessionJobs(SessionJobs {
+            let error = core.sync_background_updates().await.err();
+            let state = SessionJobs {
                 supported: core.supports_session_jobs().await,
                 login_start: core.login_start_enabled(),
                 background_updates: core.background_updates_enabled(),
-            })
+            };
+            CoreEvent::SessionJobs(state, error)
         });
     }
 

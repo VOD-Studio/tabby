@@ -57,7 +57,7 @@ pub struct Progress {
 }
 
 /// What an operation on the subscriptions did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Outcome {
     /// The list as it is now.
     pub store: Store,
@@ -65,6 +65,9 @@ pub struct Outcome {
     pub reload: bool,
     /// The subscription it was about.
     pub name: String,
+    /// A failed timer change must not hide a successful import or keep
+    /// the controller from loading an already saved profile.
+    pub schedule_error: Option<CoreError>,
 }
 
 /// A subscription as its source delivered it.
@@ -428,6 +431,7 @@ impl ManagedCore {
         }
         self.save_subscriptions(&store)?;
         Ok(Outcome {
+            schedule_error: self.sync_schedule_for(&store).await.err(),
             store,
             reload,
             name,
@@ -558,6 +562,7 @@ impl ManagedCore {
         }
         self.save_subscriptions(&store)?;
         Ok(Outcome {
+            schedule_error: None,
             store,
             reload,
             name,
@@ -606,6 +611,7 @@ impl ManagedCore {
             .ok_or(CoreError::NoSubscription)?;
         if store.active.as_deref() == Some(id) {
             return Ok(Outcome {
+                schedule_error: None,
                 store,
                 reload: false,
                 name,
@@ -618,6 +624,7 @@ impl ManagedCore {
         self.write_config_for(&store)?;
         self.save_subscriptions(&store)?;
         Ok(Outcome {
+            schedule_error: None,
             store,
             reload: true,
             name,
@@ -634,6 +641,7 @@ impl ManagedCore {
         let name = entry.name.clone();
         self.save_subscriptions(&store)?;
         Ok(Outcome {
+            schedule_error: None,
             store,
             reload: false,
             name,
@@ -650,6 +658,7 @@ impl ManagedCore {
         let name = entry.name.clone();
         self.save_subscriptions(&store)?;
         Ok(Outcome {
+            schedule_error: None,
             store,
             reload: false,
             name,
@@ -666,6 +675,7 @@ impl ManagedCore {
         let name = entry.name.clone();
         self.save_subscriptions(&store)?;
         Ok(Outcome {
+            schedule_error: self.sync_schedule_for(&store).await.err(),
             store,
             reload: false,
             name,
@@ -695,6 +705,7 @@ impl ManagedCore {
             }
         }
         Ok(Outcome {
+            schedule_error: self.sync_schedule_for(&store).await.err(),
             store,
             reload: false,
             name: sub.name,

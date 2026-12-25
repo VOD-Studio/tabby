@@ -78,6 +78,9 @@ pub struct CoreSettings {
     /// Keys to set in the subscription's `dns` section, over its own.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub dns: BTreeMap<String, toml::Value>,
+    /// The user's preference, independent of whether any URL currently
+    /// needs the session timer.
+    pub background_updates: bool,
     /// How subscriptions are downloaded.
     pub subscription_download: DownloadSettings,
 }
@@ -150,6 +153,7 @@ impl Default for CoreSettings {
             tun: TunSettings::default(),
             prepend_rules: Vec::new(),
             dns: BTreeMap::new(),
+            background_updates: true,
             subscription_download: DownloadSettings::default(),
         }
     }

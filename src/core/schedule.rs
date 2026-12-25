@@ -1,10 +1,10 @@
 //! Periodic subscription checks in the user's session. The manager runs
 //! the same one-shot command as a manual `subscriptions update --due`.
 
-use std::{env, fmt::Write as _, fs, io, path::Path};
+use std::{env, fmt::Write as _, fs, io, path::Path, sync::PoisonError};
 
 use super::{
-    Action, CoreError, ManagedCore, autostart::word, files::write_private, launchd::xml,
+    Action, CoreError, ManagedCore, Store, autostart::word, files::write_private, launchd::xml,
     runner::Cmd, supervisor::Mode,
 };
 use crate::{config::Dirs, os::Os};
@@ -126,14 +126,67 @@ impl ManagedCore {
         format!("{}-subscriptions.{extension}", self.state.unit)
     }
 
+    /// The switch is on by default, even before the first URL is imported.
     pub fn background_updates_enabled(&self) -> bool {
+        self.settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .background_updates
+    }
+
+    pub fn background_updates_installed(&self) -> bool {
         self.unit_dir
             .as_ref()
             .is_some_and(|dir| dir.join(self.schedule_name()).is_file())
     }
 
+    /// Reconcile existing subscriptions at managed startup, including
+    /// installations from before the timer was enabled by default.
+    pub async fn sync_background_updates(&self) -> Result<(), CoreError> {
+        let _guard = self.lock_current().await?;
+        self.sync_schedule_for(&self.subscriptions()?).await
+    }
+
+    /// Called under the writer lock, after committing a subscription change.
+    /// A session without a service manager still has the TUI's own timer.
+    pub(super) async fn sync_schedule_for(&self, store: &Store) -> Result<(), CoreError> {
+        let needed = self.background_updates_enabled() && store.has_automatic_urls();
+        if needed != self.background_updates_installed() && self.supports_session_jobs().await {
+            self.set_update_job(needed).await?;
+        }
+        Ok(())
+    }
+
+    /// Save the choice even when no job is installed. Do not regenerate
+    /// mihomo's configuration: this setting belongs to tabby alone.
+    fn save_background_preference(&self, on: bool) -> Result<(), CoreError> {
+        let mut settings = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
+        if settings.background_updates != on {
+            settings.background_updates = on;
+            if let Err(err) = settings.save(&self.paths.settings()) {
+                settings.background_updates = !on;
+                return Err(CoreError::io("cannot write settings.toml", err));
+            }
+        }
+        Ok(())
+    }
+
     pub async fn set_background_updates(&self, on: bool) -> Result<(), CoreError> {
         let _guard = self.lock_current().await?;
+        if !self.supports_session_jobs().await {
+            return Err(CoreError::NeedsServiceManager);
+        }
+        let previous = self.background_updates_enabled();
+        let needed = on && self.subscriptions()?.has_automatic_urls();
+        self.save_background_preference(on)?;
+        if let Err(err) = self.set_update_job(needed).await {
+            self.save_background_preference(previous)?;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    async fn set_update_job(&self, on: bool) -> Result<(), CoreError> {
         let dir = self
             .unit_dir
             .as_ref()
@@ -221,6 +274,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_timer_follows_the_first_and_last_automatic_url_but_a_global_opt_out_wins() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+        let dir = scratch("subscription-schedule-lifecycle");
+        let recorder = Recorder::new(|_| answer(0, ""));
+        let port = free_port();
+        let core = core_at(&dir, port, &recorder, true);
+        let yaml = "proxies: []\nrules:\n  - MATCH,DIRECT\n";
+        let file = dir.join("local.yaml");
+        fs::write(&file, yaml).unwrap();
+        core.import_file(&file, None).await.unwrap();
+        assert!(core.background_updates_enabled() && !core.background_updates_installed());
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(yaml))
+            .mount(&server)
+            .await;
+        let url = server.uri();
+        let first = core.import_url(&url, None, |_| {}).await.unwrap();
+        let id = &first.store.subscriptions[1].id;
+        assert!(core.background_updates_installed());
+        let second = core.import_url(&url, None, |_| {}).await.unwrap();
+        core.set_auto_update(id, false).await.unwrap();
+        assert!(core.background_updates_installed());
+        core.remove(&second.store.subscriptions[2].id)
+            .await
+            .unwrap();
+        assert!(!core.background_updates_installed());
+        core.set_auto_update(id, true).await.unwrap();
+        assert!(core.background_updates_installed());
+
+        // A different session opts out while the timer is idle. Neither
+        // importing nor toggling a URL in the first session may undo it.
+        core.set_auto_update(id, false).await.unwrap();
+        let other = core_at(&dir, port, &recorder, true);
+        other.set_background_updates(false).await.unwrap();
+        core.set_auto_update(id, true).await.unwrap();
+        core.import_url(&url, None, |_| {}).await.unwrap();
+        let reopened = core_at(&dir, port, &recorder, true);
+        reopened.sync_background_updates().await.unwrap();
+        assert!(!reopened.background_updates_enabled() && !reopened.background_updates_installed());
+        reopened.set_background_updates(true).await.unwrap();
+        assert!(reopened.background_updates_installed());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_timer_survives_reopening_and_removing_it_leaves_login_start_alone() {
         let dir = scratch("subscription-timer");
         let recorder = Recorder::new(|_| answer(0, ""));
@@ -228,12 +329,14 @@ mod tests {
         let core = core_at(&dir, port, &recorder, true);
         let login = core.unit_path().unwrap();
         write_private(&login, "kernel").unwrap();
-        core.set_background_updates(true).await.unwrap();
+        crate::core::testing::existing_url(&dir);
+        write_private(&core.paths.settings(), "mixed-port = 17891\n").unwrap();
+        core.sync_background_updates().await.unwrap();
         drop(core);
 
         let reopened = core_at(&dir, port, &recorder, true);
-        assert!(reopened.background_updates_enabled());
-        reopened.set_background_updates(true).await.unwrap();
+        assert!(reopened.background_updates_installed());
+        reopened.sync_background_updates().await.unwrap();
         let name = format!("{UNIT}-subscriptions.timer");
         let timer = dir.join("units").join(&name);
         let service = timer.with_extension("service");
@@ -246,7 +349,12 @@ mod tests {
 
         reopened.set_background_updates(false).await.unwrap();
         reopened.set_background_updates(false).await.unwrap();
+        core_at(&dir, port, &recorder, true)
+            .sync_background_updates()
+            .await
+            .unwrap();
         assert!(!timer.exists() && !service.exists());
+        assert_eq!(reopened.settings().mixed_port, 17891);
         assert_eq!(fs::read_to_string(login).unwrap(), "kernel");
         assert_eq!(
             units_of(&recorder),
@@ -273,11 +381,23 @@ mod tests {
         });
         let core = core_at(&dir, free_port(), &recorder, true);
         let service = dir.join(format!("units/{UNIT}-subscriptions.service"));
+        crate::core::testing::existing_url(&dir);
+        core.set_background_updates(false).await.unwrap();
         assert!(core.set_background_updates(true).await.is_err());
-        assert!(!core.background_updates_enabled() && !service.exists());
+        core.sync_background_updates().await.unwrap();
+        assert!(
+            !core.background_updates_enabled()
+                && !core.background_updates_installed()
+                && !service.exists()
+        );
         core.set_background_updates(true).await.unwrap();
         assert!(core.set_background_updates(false).await.is_err());
-        assert!(core.background_updates_enabled() && service.exists());
+        core.sync_background_updates().await.unwrap();
+        assert!(
+            core.background_updates_enabled()
+                && core.background_updates_installed()
+                && service.exists()
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -302,7 +422,8 @@ mod tests {
         });
         let mut core = core_at(&dir, free_port(), &recorder, false);
         core.os = Os::Macos;
-        core.set_background_updates(true).await.unwrap();
+        crate::core::testing::existing_url(&dir);
+        core.sync_background_updates().await.unwrap();
         let label = format!("{UNIT}-subscriptions");
         let path = dir.join(format!("units/{label}.plist"));
         let plist = fs::read_to_string(&path).unwrap();
@@ -334,6 +455,9 @@ mod tests {
         let dir = scratch("subscription-no-manager");
         let offline = Recorder::new(|_| answer(1, ""));
         let core = core_at(&dir, free_port(), &offline, false);
+        crate::core::testing::existing_url(&dir);
+        core.sync_background_updates().await.unwrap();
+        assert!(!core.background_updates_installed());
         assert!(matches!(
             core.set_background_updates(true).await,
             Err(CoreError::NeedsServiceManager)
@@ -354,7 +478,7 @@ mod tests {
                 ..
             })
         ));
-        assert!(!mac.background_updates_enabled());
+        assert!(!mac.background_updates_installed());
         fs::remove_dir_all(dir).unwrap();
     }
 }

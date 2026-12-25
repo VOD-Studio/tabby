@@ -72,10 +72,13 @@ impl Subscription {
         self.retry_after = Some(now.saturating_add(30 * 60));
     }
 
+    fn automatic(&self) -> bool {
+        self.kind == Kind::Url && self.auto_update
+    }
+
     pub(super) fn due(&self, now: i64) -> bool {
         let interval = i64::from(self.interval_hours.max(1)) * 3600;
-        self.kind == Kind::Url
-            && self.auto_update
+        self.automatic()
             && self.updated_at.saturating_add(interval) <= now
             && self.retry_after.is_none_or(|retry| retry <= now)
     }
@@ -129,6 +132,11 @@ impl Store {
     /// The subscription the kernel runs.
     pub fn active(&self) -> Option<&Subscription> {
         self.get(self.active.as_deref()?)
+    }
+
+    /// A job is needed even when the next update is not due yet.
+    pub(super) fn has_automatic_urls(&self) -> bool {
+        self.subscriptions.iter().any(Subscription::automatic)
     }
 
     /// The subscriptions to update at `now` (unix seconds): those that are

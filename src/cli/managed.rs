@@ -67,9 +67,17 @@ impl Core {
                     "tun_authorized": tun_authorized,
                 })
             }
-            Self::Start => {
-                core.ensure_running(|_| {}).await?;
-                json!({ "running": true })
+            Self::Start | Self::Restart => {
+                if matches!(self, Self::Start) {
+                    core.ensure_running(|_| {}).await?;
+                } else {
+                    core.restart().await?;
+                }
+                let mut status = json!({ "running": true });
+                if let Err(err) = core.sync_background_updates().await {
+                    status["schedule_error"] = json!(Error::from(err));
+                }
+                status
             }
             Self::Stop => {
                 let restored = core.restore_system_proxy().await;
@@ -77,10 +85,6 @@ impl Core {
                 restored
                     .map_err(|err| Error::from(err).with_details(json!({ "running": false })))?;
                 json!({ "running": false })
-            }
-            Self::Restart => {
-                core.restart().await?;
-                json!({ "running": true })
             }
             Self::Reload => {
                 core.regenerate().await?;

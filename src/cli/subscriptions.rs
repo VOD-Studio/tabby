@@ -138,9 +138,11 @@ impl Subscriptions {
                 if let Background::Set { value } = command {
                     core.set_background_updates(value.enabled()).await?;
                 }
+                let supported = core.supports_session_jobs().await;
                 Ok(json!({
-                    "enabled": core.background_updates_enabled(),
-                    "supported": core.supports_session_jobs().await,
+                    "enabled": supported && core.background_updates_enabled(),
+                    "installed": core.background_updates_installed(),
+                    "supported": supported,
                 }))
             }
             Self::Download(command) => command.run(&core).await,
@@ -191,12 +193,15 @@ async fn report(
     id: Option<&str>,
     reload: bool,
 ) -> Result<Value> {
-    let change = json!({
+    let mut change = json!({
         "id": id,
         "name": outcome.name,
         "active": outcome.store.active,
         "subscription": id.and_then(|id| outcome.store.get(id)).map(public_subscription),
     });
+    if let Some(err) = outcome.schedule_error {
+        change["schedule_error"] = json!(Error::from(err));
+    }
     if reload || outcome.reload {
         apply_saved(core, change).await
     } else {
@@ -248,6 +253,39 @@ pub enum DownloadRoute {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_import_survives_a_timer_failure_and_the_next_start_can_retry() {
+        use crate::core::testing::{Recorder, answer, core_at, free_port, scratch};
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+        let dir = scratch("timer-import-retry");
+        let refuses = Recorder::new(|cmd| {
+            let enable = cmd.args.get(1).is_some_and(|arg| arg == "enable");
+            answer(i32::from(enable), "")
+        });
+        let port = free_port();
+        let core = core_at(&dir, port, &refuses, true);
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("proxies: []\nrules: []\n"))
+            .mount(&server)
+            .await;
+        let outcome = core.import_url(&server.uri(), None, |_| {}).await.unwrap();
+        let id = outcome.store.active.clone().unwrap();
+        let response = report(&core, outcome, Some(&id), false).await.unwrap();
+        assert_eq!(response["saved"], true);
+        assert_eq!(response["change"]["schedule_error"]["code"], "CORE_ERROR");
+        assert!(!core.background_updates_installed());
+
+        let accepts = Recorder::new(|_| answer(0, ""));
+        let reopened = core_at(&dir, port, &accepts, true);
+        reopened.sync_background_updates().await.unwrap();
+        assert!(reopened.background_updates_installed());
+        assert_eq!(reopened.subscriptions().unwrap().active, Some(id));
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[tokio::test]
     async fn a_fresh_worker_updates_only_due_urls_and_reloads_the_active_profile_once() {

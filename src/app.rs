@@ -2524,7 +2524,7 @@ pub struct App {
     /// Whether the managed kernel's file has the capabilities TUN needs, as
     /// last looked; `None` until it was.
     pub tun_authorized: Option<bool>,
-    /// Jobs installed with the user's service manager; `None` until checked.
+    /// Session job preferences and availability; `None` until checked.
     pub session_jobs: Option<SessionJobs>,
     /// Whether the system proxy points at the managed kernel, as last
     /// looked; `None` until it was.
@@ -12122,13 +12122,9 @@ secret = "b-secret"
         let core = Arc::new(testing::core_at(&dir, port, &recorder, true));
         let (mut app, mut rx) = managed_settings_on(core, Setting::LoginStart).await;
         pump_until(&mut app, &mut rx, |app| app.session_jobs.is_some()).await;
-        assert_eq!(
-            app.session_jobs,
-            Some(SessionJobs {
-                supported: true,
-                login_start: false,
-                background_updates: false,
-            })
+        assert!(
+            app.session_jobs
+                .is_some_and(|state| state.supported && !state.login_start)
         );
         let screen = draw(&app);
         assert!(
@@ -12163,8 +12159,11 @@ secret = "b-secret"
         let port = testing::free_port();
         let recorder = updating_systemd(port, true, "");
         let setting = Setting::BackgroundUpdates;
-        for (before, after) in [('关', '开'), ('开', '关')] {
+        for (before, after) in [('开', '关'), ('关', '开')] {
             let core = Arc::new(testing::core_at(&dir, port, &recorder, true));
+            if before == '开' {
+                testing::existing_url(&dir);
+            }
             let (mut app, mut rx) = managed_settings_on(Arc::clone(&core), setting).await;
             pump_until(&mut app, &mut rx, |app| app.session_jobs.is_some()).await;
             let shows = |app: &App, value| {
@@ -12173,12 +12172,13 @@ secret = "b-secret"
                     .any(|line| line.contains("后台更新订阅") && line.contains(value))
             };
             assert!(shows(&app, before));
+            assert_eq!(core.background_updates_installed(), before == '开');
             key_press(&mut app, KeyCode::Enter);
             key_press(&mut app, KeyCode::Enter);
             pump_until(&mut app, &mut rx, |app| !app.is_changing(setting)).await;
             assert!(shows(&app, after));
             assert!(!core.login_start_enabled());
-            assert_eq!(core.background_updates_enabled(), after == '开');
+            assert_eq!(core.background_updates_installed(), after == '开');
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -12188,14 +12188,10 @@ secret = "b-secret"
         let dir = testing::scratch("app-login-grey");
         let port = testing::free_port();
         let recorder = updating_systemd(port, true, "");
-        let core = Arc::new(testing::core_at(&dir, port, &recorder, true));
+        let core = Arc::new(testing::core_at(&dir, port, &recorder, false));
+        testing::existing_url(&dir);
         let (mut app, mut rx) = managed_settings_on(core, Setting::LoginStart).await;
         pump_until(&mut app, &mut rx, |app| app.session_jobs.is_some()).await;
-        app.session_jobs = Some(SessionJobs {
-            supported: false,
-            login_start: false,
-            background_updates: false,
-        });
         let screen = draw(&app);
         assert!(
             screen

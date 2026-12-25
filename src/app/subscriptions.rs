@@ -627,6 +627,7 @@ impl App {
                 match core.update_due(&id, progress).await {
                     Ok(Some(outcome)) => Ok(outcome),
                     Ok(None) => core.subscriptions().map(|store| Outcome {
+                        schedule_error: None,
                         store,
                         reload: false,
                         name: String::new(),
@@ -862,6 +863,9 @@ impl App {
         }
         if outcome.reload {
             self.reload_kernel();
+        }
+        if let Some(err) = outcome.schedule_error {
+            self.schedule_failed(&err);
         }
     }
 

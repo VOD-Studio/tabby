@@ -24,6 +24,19 @@ pub(crate) fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// An older store with an auto-updating URL, but no timer or preference.
+pub(crate) fn existing_url(dir: &Path) {
+    files::write_private(
+        &dir.join("core/subscriptions.toml"),
+        &format!(
+            "[[subscription]]\nid = \"old\"\nname = \"old\"\nkind = \"url\"\n\
+             source = \"http://127.0.0.1:1/sub\"\nupdated_at = {}\n",
+            jiff::Timestamp::now().as_second(),
+        ),
+    )
+    .unwrap();
+}
+
 pub(crate) fn free_port() -> u16 {
     std::net::TcpListener::bind(("127.0.0.1", 0))
         .unwrap()
