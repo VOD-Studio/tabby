@@ -287,6 +287,9 @@ pub struct Proxy {
     pub all: Option<Vec<String>>,
     /// The member a group currently routes through.
     pub now: Option<String>,
+    /// The member manually pinned on an auto-selecting group (`Smart`,
+    /// `URLTest`, `Fallback`), when one is fixed.
+    pub fixed: Option<String>,
     /// Delay test results, oldest first.
     pub history: Vec<DelayRecord>,
     pub udp: bool,
@@ -345,6 +348,17 @@ impl Proxy {
     /// Whether the user picks this group's member (only `Selector` groups).
     pub fn is_selector(&self) -> bool {
         self.kind == "Selector"
+    }
+
+    /// Whether this auto-selecting group supports pinning (`PUT`) and
+    /// unfixing (`DELETE`) a node on mihomo / mahoro.
+    pub fn is_pinnable(&self) -> bool {
+        matches!(self.kind.as_str(), "Smart" | "URLTest" | "Fallback")
+    }
+
+    /// The pinned node of an auto-selecting group, ignoring empty strings.
+    pub fn fixed_node(&self) -> Option<&str> {
+        self.fixed.as_deref().filter(|name| !name.is_empty())
     }
 }
 
@@ -419,6 +433,22 @@ impl Proxies {
     pub fn set_now(&mut self, group: &str, node: &str) {
         if let Some(group) = self.by_name.get_mut(group) {
             group.now = Some(node.to_owned());
+        }
+    }
+
+    /// Records that an auto-selecting `group` is now pinned to `node`.
+    pub fn set_fixed(&mut self, group: &str, node: &str) {
+        if let Some(group) = self.by_name.get_mut(group) {
+            group.now = Some(node.to_owned());
+            group.fixed = Some(node.to_owned());
+        }
+    }
+
+    /// Clears the manually pinned node of `group`, letting it select
+    /// automatically again.
+    pub fn clear_fixed(&mut self, group: &str) {
+        if let Some(group) = self.by_name.get_mut(group) {
+            group.fixed = None;
         }
     }
 

@@ -14,12 +14,17 @@ use super::{Error, Result};
 pub enum Proxies {
     /// 列出代理组和节点
     List,
-    /// 为代理组选择节点
+    /// 为代理组选择或固定节点
     Select {
         #[arg(long)]
         group: String,
         #[arg(long)]
         node: String,
+    },
+    /// 解锁自动代理组的手动固定节点
+    Unfix {
+        #[arg(long)]
+        group: String,
     },
     /// 测试节点延迟（毫秒）
     Delay {
@@ -52,6 +57,11 @@ impl Proxies {
             Self::Select { group, node } => {
                 client.select_proxy(&group, &node).await?;
                 json!({ "group": group, "node": node })
+            }
+            Self::Unfix { group } => {
+                require_mihomo(client).await?;
+                client.unfix_proxy(&group).await?;
+                json!({ "group": group })
             }
             Self::Delay {
                 name,

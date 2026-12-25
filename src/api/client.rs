@@ -226,10 +226,18 @@ impl ApiClient {
         Ok(list.rules)
     }
 
-    /// `PUT /proxies/{group}`: makes a selector group route through `node`.
+    /// `PUT /proxies/{group}`: makes a selector group route through `node`, or
+    /// pins an auto-selecting group (`Smart`, `URLTest`, `Fallback`) to `node`.
     pub async fn select_proxy(&self, group: &str, node: &str) -> Result<(), ApiError> {
         self.put_json(&["proxies", group], &serde_json::json!({ "name": node }))
             .await
+    }
+
+    /// `DELETE /proxies/{group}`: unlocks a manually pinned node on an
+    /// auto-selecting group (`Smart`, `URLTest`, `Fallback`) so it chooses
+    /// automatically again. Replies 204.
+    pub async fn unfix_proxy(&self, group: &str) -> Result<(), ApiError> {
+        self.delete(&["proxies", group]).await
     }
 
     /// `GET /proxies/{name}/delay`: milliseconds to fetch `url` through the
@@ -424,6 +432,22 @@ mod tests {
             .select_proxy("节点/选择 #1", "🚀 a/b#c")
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn unfix_proxy_deletes_the_encoded_group() {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path(
+                "/proxies/%E6%99%BA%E8%83%BD%2F%E9%80%89%E8%B7%AF%20%231",
+            ))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = ApiClient::new(&server.uri(), None).unwrap();
+        client.unfix_proxy("智能/选路 #1").await.unwrap();
     }
 
     #[tokio::test]

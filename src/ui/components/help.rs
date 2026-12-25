@@ -23,7 +23,8 @@ pub(crate) fn page_keys(page: Page, stacked: bool) -> &'static [(&'static str, &
     match page {
         Page::Proxies if stacked => &[
             ("Enter", "组选择行：展开下拉"),
-            ("Enter", "节点：选择节点"),
+            ("Enter", "节点：选择或固定"),
+            ("u", "解锁固定节点"),
             ("t", "测当前节点"),
             ("T", "测整组（mihomo）"),
             ("s", "切换排序"),
@@ -38,7 +39,8 @@ pub(crate) fn page_keys(page: Page, stacked: bool) -> &'static [(&'static str, &
         ],
         Page::Proxies => &[
             ("Enter", "分组面板：进入节点区"),
-            ("Enter", "节点：选择节点"),
+            ("Enter", "节点：选择或固定"),
+            ("u", "解锁固定节点"),
             ("t", "测当前节点"),
             ("T", "测整组（mihomo）"),
             ("s", "切换排序"),

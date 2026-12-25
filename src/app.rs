@@ -1506,6 +1506,8 @@ pub enum Action {
     TestNode,
     /// `T`: delay-test every member of the selected group.
     TestGroup,
+    /// `u` on the proxies page: unfix a pinned auto-selecting group.
+    UnfixGroup,
     /// `s`: next node ordering, or next column the connections are sorted
     /// by.
     CycleSort,
@@ -1616,10 +1618,15 @@ pub enum Msg {
         refetch: bool,
         result: Result<Vec<Rule>, ApiError>,
     },
-    /// Reply to switching a selector group.
+    /// Reply to switching a selector group or pinning an auto-selecting group.
     Selected {
         group: String,
         node: String,
+        result: Result<(), ApiError>,
+    },
+    /// Reply to unlocking a pinned auto-selecting group.
+    Unfixed {
+        group: String,
         result: Result<(), ApiError>,
     },
     /// Reply to a single-node delay test.
@@ -1790,6 +1797,7 @@ pub fn action_for(event: &Event, page: Page, typing: bool) -> Option<Action> {
                 KeyCode::Char('l') if page == Page::Proxies => Some(Action::Cursor(Move::Right)),
                 KeyCode::Char('t') if page == Page::Proxies => Some(Action::TestNode),
                 KeyCode::Char('T') if page == Page::Proxies => Some(Action::TestGroup),
+                KeyCode::Char('u') if page == Page::Proxies => Some(Action::UnfixGroup),
                 KeyCode::Char('s') if sorted => Some(Action::CycleSort),
                 KeyCode::Char('S') if page == Page::Connections => Some(Action::ReverseSort),
                 KeyCode::Char('/') if filtered => Some(Action::StartFilter),
@@ -2942,6 +2950,7 @@ impl App {
             Action::Cancel | Action::Go | Action::RuleOverride(_) => {}
             Action::TestNode => self.test_node(),
             Action::TestGroup => self.test_group(),
+            Action::UnfixGroup => self.unfix_group(),
             Action::CycleSort => self.cycle_sort(),
             Action::ReverseSort => self.reverse_sort(),
             Action::SortBy(column) => self.sort_by(column),
@@ -4060,11 +4069,17 @@ impl App {
         }
     }
 
+    /// Whether `group` accepts manual selection or pinning on the connected
+    /// kernel.
+    pub fn can_pin_group(&self, group: &Proxy) -> bool {
+        group.kind == "Smart" || (group.is_pinnable() && self.is_mihomo())
+    }
+
     fn select_node(&mut self) {
         let Some(group) = self.selected_group() else {
             return;
         };
-        if !group.is_selector() {
+        if !group.is_selector() && !self.can_pin_group(group) {
             self.toast(ToastKind::Error, "该组为自动选择".to_owned());
             return;
         }
@@ -4080,6 +4095,24 @@ impl App {
                 node,
                 result,
             }
+        });
+    }
+
+    fn unfix_group(&mut self) {
+        let Some(group) = self.selected_group() else {
+            return;
+        };
+        if !self.can_pin_group(group) {
+            return;
+        }
+        if group.fixed_node().is_none() {
+            self.toast(ToastKind::Error, "当前未固定节点".to_owned());
+            return;
+        }
+        let group = group.name.clone();
+        self.spawn(move |client| async move {
+            let result = client.unfix_proxy(&group).await;
+            Msg::Unfixed { group, result }
         });
     }
 
@@ -4819,6 +4852,47 @@ impl App {
         }
     }
 
+    fn on_selected(&mut self, group: &str, node: &str, result: Result<(), ApiError>) {
+        match result {
+            Ok(()) => {
+                let pinned = self
+                    .proxies
+                    .as_ref()
+                    .and_then(|res| res.as_ref().ok())
+                    .and_then(|proxies| proxies.get(group))
+                    .is_some_and(Proxy::is_pinnable);
+                if let Some(Ok(proxies)) = &mut self.proxies {
+                    if pinned {
+                        proxies.set_fixed(group, node);
+                    } else {
+                        proxies.set_now(group, node);
+                    }
+                }
+                let verb = if pinned {
+                    "已固定到"
+                } else {
+                    "已切换到"
+                };
+                self.toast(ToastKind::Success, format!("{verb} {node}"));
+                self.fetch_proxies(true);
+            }
+            Err(err) => self.toast(ToastKind::Error, format!("切换失败：{}", describe(&err))),
+        }
+    }
+
+    fn on_unfixed(&mut self, group: &str, result: Result<(), ApiError>) {
+        match result {
+            Ok(()) => {
+                if let Some(Ok(proxies)) = &mut self.proxies {
+                    proxies.clear_fixed(group);
+                }
+                self.toast(ToastKind::Success, "已恢复自动选择".to_owned());
+                self.fetch_proxies(true);
+            }
+            Err(err) => self.toast(ToastKind::Error, format!("解锁失败：{}", describe(&err))),
+        }
+    }
+
     fn handle_msg(&mut self, msg: Msg) {
         match msg {
             Msg::Version(result) => self.apply_version(result),
@@ -4845,16 +4919,8 @@ impl App {
                 group,
                 node,
                 result,
-            } => match result {
-                Ok(()) => {
-                    if let Some(Ok(proxies)) = &mut self.proxies {
-                        proxies.set_now(&group, &node);
-                    }
-                    self.toast(ToastKind::Success, format!("已切换到 {node}"));
-                    self.fetch_proxies(true);
-                }
-                Err(err) => self.toast(ToastKind::Error, format!("切换失败：{}", describe(&err))),
-            },
+            } => self.on_selected(&group, &node, result),
+            Msg::Unfixed { group, result } => self.on_unfixed(&group, result),
             Msg::Delay { name, result } => {
                 self.testing.remove(&name);
                 let outcome = result
@@ -12471,5 +12537,126 @@ secret = "b-secret"
         assert!(screen.contains("mahoro v1.19.35"), "{screen}");
         assert!(!screen.contains("mihomo mahoro-"), "{screen}");
         assert!(screen.contains("mahoro 进程"), "{screen}");
+    }
+
+    #[tokio::test]
+    async fn smart_groups_show_smt_delay_and_support_pin_and_unfix() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("PUT"))
+            .and(wiremock::matchers::path("/proxies/Adaptive"))
+            .and(wiremock::matchers::body_json(
+                serde_json::json!({ "name": "Node B" }),
+            ))
+            .respond_with(wiremock::ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("DELETE"))
+            .and(wiremock::matchers::path("/proxies/Adaptive"))
+            .respond_with(wiremock::ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let payload = serde_json::json!({
+            "proxies": {
+                "GLOBAL": { "name": "GLOBAL", "type": "Selector", "all": ["Adaptive", "Balanced"], "now": "Adaptive" },
+                "Adaptive": { "name": "Adaptive", "type": "Smart", "all": ["Node A", "Node B"], "now": "Node A" },
+                "Balanced": { "name": "Balanced", "type": "LoadBalance", "all": ["Node A", "Node B"] },
+                "Node A": { "name": "Node A", "type": "Shadowsocks", "udp": true, "history": [{ "delay": 42 }] },
+                "Node B": { "name": "Node B", "type": "Trojan", "udp": true, "history": [{ "delay": 88 }] }
+            }
+        });
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/proxies"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(&payload))
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/providers/proxies"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "providers": {} })),
+            )
+            .mount(&server)
+            .await;
+
+        let (mut app, mut rx) = app_at(&server.uri());
+        app.handle_msg(Msg::Version(Ok(Version {
+            version: "mahoro-v1.19.35".to_owned(),
+            meta: true,
+        })));
+        let proxies: Proxies = serde_json::from_value(payload).unwrap();
+        app.handle_msg(Msg::Proxies {
+            seq: 1,
+            refetch: false,
+            result: Ok(proxies),
+            providers: Ok(vec![]),
+        });
+        app.set_page(Page::Proxies);
+        app.size = Size::new(100, 30);
+
+        let before = screen_text(&app, 100, 30);
+        assert!(before.contains("SMT"), "{before}");
+        assert!(before.contains("42 ms"), "{before}");
+        assert!(!before.contains("已固定"), "{before}");
+
+        // Unfixing when not pinned reports it without calling the server.
+        key_press(&mut app, KeyCode::Char('u'));
+        assert!(toasted(&app, "当前未固定节点"), "{:?}", app.toasts);
+
+        // Move into nodes, pick Node B, and pin it with Enter.
+        key_press(&mut app, KeyCode::Char('l'));
+        assert!(screen_text(&app, 100, 30).contains("Enter 固定"));
+        key_press(&mut app, KeyCode::Char('l'));
+        key_press(&mut app, KeyCode::Enter);
+        pump_until(&mut app, &mut rx, |app| toasted(app, "已固定到 Node B")).await;
+
+        // Re-apply fixed state locally (the mock GET /proxies stays unpinned)
+        // to check the pinned UI markers and trigger `u` unfix.
+        if let Some(Ok(proxies)) = &mut app.proxies {
+            proxies.set_fixed("Adaptive", "Node B");
+        }
+        let pinned = screen_text(&app, 100, 30);
+        assert!(pinned.contains("SMT·固"), "{pinned}");
+        assert!(pinned.contains("Smart · 已固定"), "{pinned}");
+        assert!(pinned.contains("u 解锁"), "{pinned}");
+
+        key_press(&mut app, KeyCode::Char('u'));
+        pump_until(&mut app, &mut rx, |app| toasted(app, "已恢复自动选择")).await;
+
+        // LoadBalance still refuses manual selection.
+        key_press(&mut app, KeyCode::Char('h'));
+        key_press(&mut app, KeyCode::Char('h'));
+        key_press(&mut app, KeyCode::Char('j'));
+        key_press(&mut app, KeyCode::Char('l'));
+        key_press(&mut app, KeyCode::Enter);
+        assert!(toasted(&app, "该组为自动选择"), "{:?}", app.toasts);
+    }
+
+    #[tokio::test]
+    async fn url_test_groups_refuse_pinning_under_original_clash() {
+        let (mut app, _rx) = app_without_controller();
+        app.handle_msg(Msg::Version(Ok(Version {
+            version: "v1.18.0".to_owned(),
+            meta: false,
+        })));
+        let proxies: Proxies = serde_json::from_value(serde_json::json!({
+            "proxies": {
+                "GLOBAL": { "name": "GLOBAL", "type": "Selector", "all": ["Auto"], "now": "Auto" },
+                "Auto": { "name": "Auto", "type": "URLTest", "all": ["Node A"], "now": "Node A" },
+                "Node A": { "name": "Node A", "type": "Shadowsocks" }
+            }
+        }))
+        .unwrap();
+        app.handle_msg(Msg::Proxies {
+            seq: 1,
+            refetch: false,
+            result: Ok(proxies),
+            providers: Ok(vec![]),
+        });
+        app.set_page(Page::Proxies);
+        key_press(&mut app, KeyCode::Char('l'));
+        key_press(&mut app, KeyCode::Enter);
+        assert!(toasted(&app, "该组为自动选择"), "{:?}", app.toasts);
     }
 }

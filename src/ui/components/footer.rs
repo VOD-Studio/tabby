@@ -156,42 +156,52 @@ fn rules_hints(app: &App) -> Vec<Hint> {
     hints
 }
 
+fn proxies_hints(app: &App) -> Vec<Hint> {
+    let stacked = proxies::stacked(app.size.width);
+    let groups = app.proxies_view.focus == Pane::Groups;
+    let selected = app.selected_group();
+    let pinnable = selected.is_some_and(|group| app.can_pin_group(group));
+    let pinned = selected.is_some_and(|group| group.fixed_node().is_some());
+    let mut hints = vec![hint(
+        "Enter",
+        if stacked && groups {
+            "选组"
+        } else if !groups && pinnable {
+            "固定"
+        } else {
+            "选择"
+        },
+    )];
+    if pinned {
+        hints.push(hint("u", "解锁"));
+    }
+    hints.extend([
+        hint("t", "测速"),
+        Hint {
+            key: "T",
+            description: if app.is_mihomo() {
+                "整组测速"
+            } else {
+                "整组测速（需要 mihomo）"
+            },
+            enabled: app.is_mihomo(),
+        },
+        hint("s", "排序"),
+        hint("/", "过滤"),
+    ]);
+    hints.extend(match (groups, stacked) {
+        // The picker row has nothing to move through.
+        (true, true) => vec![hint("l/j", "进入节点")],
+        (true, false) => vec![hint("j/k", "移动"), hint("l", "进入节点")],
+        (false, _) => vec![hint("h/j/k/l", "移动"), hint("h", "最左列回分组")],
+    });
+    hints
+}
+
 /// Keys that only work on the given page.
 fn page_hints(app: &App) -> Vec<Hint> {
     let mut hints = match app.page {
-        Page::Proxies => {
-            let stacked = proxies::stacked(app.size.width);
-            let groups = app.proxies_view.focus == Pane::Groups;
-            let mut hints = vec![
-                hint(
-                    "Enter",
-                    if stacked && groups {
-                        "选组"
-                    } else {
-                        "选择"
-                    },
-                ),
-                hint("t", "测速"),
-                Hint {
-                    key: "T",
-                    description: if app.is_mihomo() {
-                        "整组测速"
-                    } else {
-                        "整组测速（需要 mihomo）"
-                    },
-                    enabled: app.is_mihomo(),
-                },
-                hint("s", "排序"),
-                hint("/", "过滤"),
-            ];
-            hints.extend(match (groups, stacked) {
-                // The picker row has nothing to move through.
-                (true, true) => vec![hint("l/j", "进入节点")],
-                (true, false) => vec![hint("j/k", "移动"), hint("l", "进入节点")],
-                (false, _) => vec![hint("h/j/k/l", "移动"), hint("h", "最左列回分组")],
-            });
-            hints
-        }
+        Page::Proxies => proxies_hints(app),
         Page::Connections => vec![
             hint("Enter", "详情"),
             hint("x", "关闭"),

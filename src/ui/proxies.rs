@@ -263,7 +263,7 @@ fn summary(
     let muted = Style::new().fg(app.theme.muted);
     let head = vec![
         Span::styled(group.name.clone(), name),
-        Span::styled(format!("  {}", kind_label(&group.kind)), muted),
+        Span::styled(format!("  {}", group_tag(group)), muted),
     ];
     let head_width: usize = head.iter().map(Span::width).sum();
     if head_width > width {
@@ -291,7 +291,7 @@ fn summary(
 /// how fast it is; nothing for other groups or an untested node.
 fn delay_label(app: &App, proxies: &Proxies, group: &Proxy, now: &str) -> Option<(String, Color)> {
     let theme = app.theme;
-    (group.kind == "URLTest")
+    matches!(group.kind.as_str(), "URLTest" | "Smart" | "Fallback")
         .then(|| proxies.get(now).and_then(Proxy::delay))
         .flatten()
         .map(|delay| match delay {
@@ -402,7 +402,7 @@ fn group_item(
     selected: bool,
 ) -> Vec<Line<'static>> {
     let theme = app.theme;
-    let label = kind_label(&group.kind);
+    let label = group_tag(group);
     let bar = if selected { "▌" } else { " " };
 
     let name = truncate(&group.name, width.saturating_sub(2 + label.width() + 1));
@@ -459,11 +459,16 @@ fn render_nodes(frame: &mut Frame, area: Rect, app: &App, proxies: &Proxies, gro
     let total = group.all.as_ref().map_or(0, Vec::len);
     let filter = view.filter.value();
 
+    let fixed_tag = if group.fixed_node().is_some() {
+        " · 已固定"
+    } else {
+        ""
+    };
     let mut details = if filter.is_empty() {
-        format!("  {} · {total} 个节点", group.kind)
+        format!("  {}{fixed_tag} · {total} 个节点", group.kind)
     } else {
         format!(
-            "  {} · {}/{total} 个节点 · 过滤「{filter}」",
+            "  {}{fixed_tag} · {}/{total} 个节点 · 过滤「{filter}」",
             group.kind,
             members.len()
         )
@@ -543,6 +548,7 @@ fn render_nodes(frame: &mut Frame, area: Rect, app: &App, proxies: &Proxies, gro
                 name,
                 proxy: proxies.get(name),
                 current: group.now.as_deref() == Some(name),
+                fixed: group.fixed_node() == Some(name),
                 cursor: focused && index == cursor,
             };
             app.hits.add(rect, Target::Node(name.to_owned()));
@@ -556,6 +562,8 @@ struct Card<'a> {
     proxy: Option<&'a Proxy>,
     /// The group routes through this node.
     current: bool,
+    /// This node is manually pinned on an auto-selecting group.
+    fixed: bool,
     /// The cursor is on this card.
     cursor: bool,
 }
@@ -617,14 +625,10 @@ fn render_card(frame: &mut Frame, rect: Rect, app: &App, card: &Card) {
             Style::new().fg(theme.error).add_modifier(Modifier::BOLD),
         ),
     };
-    let kind = card.proxy.map_or_else(String::new, |proxy| {
-        if proxy.udp {
-            format!("{} · UDP", proxy.kind)
-        } else {
-            proxy.kind.clone()
-        }
-    });
-    let kind = truncate(&kind, width.saturating_sub(delay_text.width() + 1));
+    let kind = truncate(
+        &card_kind(card),
+        width.saturating_sub(delay_text.width() + 1),
+    );
     let gap = width.saturating_sub(kind.width() + delay_text.width());
     let details = Line::from(vec![
         Span::styled(kind, Style::new().fg(theme.muted)),
@@ -666,11 +670,40 @@ fn render_card(frame: &mut Frame, rect: Rect, app: &App, card: &Card) {
     frame.render_widget(Paragraph::new(bottom), bottom_row);
 }
 
+fn card_kind(card: &Card) -> String {
+    let mut kind = card.proxy.map_or_else(String::new, |proxy| {
+        if proxy.udp {
+            format!("{} · UDP", proxy.kind)
+        } else {
+            proxy.kind.clone()
+        }
+    });
+    if card.fixed {
+        if !kind.is_empty() {
+            kind.push_str(" · ");
+        }
+        kind.push_str("固定");
+    }
+    kind
+}
+
+/// Short group-type tag shown in the list, noting when an auto-selecting
+/// group is pinned.
+fn group_tag(group: &Proxy) -> String {
+    let label = kind_label(&group.kind);
+    if group.fixed_node().is_some() {
+        format!("{label}·固")
+    } else {
+        label
+    }
+}
+
 /// Short group-type tag shown in the list.
 fn kind_label(kind: &str) -> String {
     match kind {
         "Selector" => "SEL".to_owned(),
         "URLTest" => "URL".to_owned(),
+        "Smart" => "SMT".to_owned(),
         "Fallback" => "FB".to_owned(),
         "LoadBalance" => "LB".to_owned(),
         "Relay" => "REL".to_owned(),
