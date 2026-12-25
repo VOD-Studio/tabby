@@ -250,6 +250,55 @@ pub enum DownloadRoute {
     Proxy,
 }
 
+#[derive(Debug, Subcommand)]
+pub enum Background {
+    /// 查看订阅后台更新状态
+    Get,
+    /// 开启或关闭后台更新，不改变各订阅的自动更新开关
+    Set { value: Switch },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Download {
+    /// 查看订阅下载方式
+    Get,
+    /// 设置订阅下载方式
+    Set {
+        route: DownloadRoute,
+        #[arg(long)]
+        proxy: Option<String>,
+    },
+}
+
+impl Download {
+    async fn run(self, core: &Arc<ManagedCore>) -> Result<Value> {
+        let mut settings = core.settings().subscription_download;
+        if let Self::Set { route, proxy } = self {
+            settings.via = match route {
+                DownloadRoute::Direct => Route::Direct,
+                DownloadRoute::Core => Route::Core,
+                DownloadRoute::Proxy => Route::Proxy,
+            };
+            if let Some(proxy) = proxy {
+                if proxy_url(&proxy).is_none() {
+                    return Err(Error::new("INVALID_PROXY", "订阅下载代理地址不合法"));
+                }
+                settings.proxy = proxy;
+            }
+            if settings.via == Route::Proxy && settings.proxy.is_empty() {
+                return Err(Error::new(
+                    "INVALID_PROXY",
+                    "请使用 --proxy 指定订阅下载代理",
+                ));
+            }
+            Arc::clone(core)
+                .persist_background(Persist::SubscriptionDownload(settings.clone()))
+                .await?;
+        }
+        Ok(json!({ "via": settings.via, "proxy_configured": !settings.proxy.is_empty() }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,54 +405,5 @@ mod tests {
         assert_eq!(output["active"], "example");
         assert_eq!(output["subscriptions"][0]["name"], "测试订阅");
         assert!(!output.to_string().contains("private-"));
-    }
-}
-
-#[derive(Debug, Subcommand)]
-pub enum Background {
-    /// 查看订阅后台更新状态
-    Get,
-    /// 开启或关闭后台更新，不改变各订阅的自动更新开关
-    Set { value: Switch },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum Download {
-    /// 查看订阅下载方式
-    Get,
-    /// 设置订阅下载方式
-    Set {
-        route: DownloadRoute,
-        #[arg(long)]
-        proxy: Option<String>,
-    },
-}
-
-impl Download {
-    async fn run(self, core: &Arc<ManagedCore>) -> Result<Value> {
-        let mut settings = core.settings().subscription_download;
-        if let Self::Set { route, proxy } = self {
-            settings.via = match route {
-                DownloadRoute::Direct => Route::Direct,
-                DownloadRoute::Core => Route::Core,
-                DownloadRoute::Proxy => Route::Proxy,
-            };
-            if let Some(proxy) = proxy {
-                if proxy_url(&proxy).is_none() {
-                    return Err(Error::new("INVALID_PROXY", "订阅下载代理地址不合法"));
-                }
-                settings.proxy = proxy;
-            }
-            if settings.via == Route::Proxy && settings.proxy.is_empty() {
-                return Err(Error::new(
-                    "INVALID_PROXY",
-                    "请使用 --proxy 指定订阅下载代理",
-                ));
-            }
-            Arc::clone(core)
-                .persist_background(Persist::SubscriptionDownload(settings.clone()))
-                .await?;
-        }
-        Ok(json!({ "via": settings.via, "proxy_configured": !settings.proxy.is_empty() }))
     }
 }

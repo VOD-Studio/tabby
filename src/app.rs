@@ -667,7 +667,7 @@ impl std::ops::Index<usize> for VisibleRules<'_> {
     type Output = RuleRow;
 
     fn index(&self, index: usize) -> &RuleRow {
-        let index = self.matches.map_or_else(|| index, |matches| matches[index]);
+        let index = self.matches.map_or(index, |matches| matches[index]);
         &self.rows[index]
     }
 }
