@@ -13,12 +13,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 """
-# TABBY_MIHOMO_TAG is set by scripts/release.sh for the section it adds.
+# TABBY_MAHORO_TAG and TABBY_MIHOMO_TAG are set by scripts/release.sh for the section it adds.
 body = """
 {% if version -%}
     ## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+    {% set mahoro = get_env(name="TABBY_MAHORO_TAG", default="") -%}
     {% set mihomo = get_env(name="TABBY_MIHOMO_TAG", default="") -%}
-    {% if mihomo %}
+    {% if mahoro and mihomo %}
+        The `-with-mahoro` archives ship mahoro {{ mahoro }}; the `-with-mihomo` archives ship mihomo {{ mihomo }}.
+    {% elif mahoro %}
+        The `-with-mahoro` archives ship mahoro {{ mahoro }}.
+    {% elif mihomo %}
         The `-with-mihomo` archives ship mihomo {{ mihomo }}.
     {% endif -%}
 {% else -%}

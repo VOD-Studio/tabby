@@ -69,7 +69,7 @@ install: ## Install tabby into ~/.cargo/bin
 uninstall: ## Remove the installed binary
 	$(CARGO) uninstall tabby
 
-dist: ## Release archives in dist/, with and without mihomo; TARGET=<triple> to cross
+dist: ## Release archives in dist/, plain and with mahoro or mihomo; TARGET=<triple> to cross
 	scripts/dist.sh $(TARGET)
 
 cut-release: ## Gate, bump, CHANGELOG, commit and tag VERSION=x.y.z (no push; the tag push publishes)

@@ -11,6 +11,8 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+# shellcheck source=../packaging/mahoro.env
+. packaging/mahoro.env
 # shellcheck source=../packaging/mihomo.env
 . packaging/mihomo.env
 
@@ -49,14 +51,17 @@ fi
 
 # Only the new section is generated: earlier ones may have been edited by hand.
 if [ -f CHANGELOG.md ]; then
-    TABBY_MIHOMO_TAG=$MIHOMO_TAG "$GIT_CLIFF" --unreleased --tag "$tag" --prepend CHANGELOG.md
+    TABBY_MAHORO_TAG=$MAHORO_TAG TABBY_MIHOMO_TAG=$MIHOMO_TAG \
+        "$GIT_CLIFF" --unreleased --tag "$tag" --prepend CHANGELOG.md
 else
-    TABBY_MIHOMO_TAG=$MIHOMO_TAG "$GIT_CLIFF" --tag "$tag" --output CHANGELOG.md
+    TABBY_MAHORO_TAG=$MAHORO_TAG TABBY_MIHOMO_TAG=$MIHOMO_TAG \
+        "$GIT_CLIFF" --tag "$tag" --output CHANGELOG.md
 fi
 
 git add Cargo.toml Cargo.lock CHANGELOG.md
 git commit --quiet -m "chore(release): $tag"
-git tag -a "$tag" -m "tabby $version" -m "The -with-mihomo archives ship mihomo $MIHOMO_TAG."
+git tag -a "$tag" -m "tabby $version" \
+    -m "The -with-mahoro archives ship mahoro $MAHORO_TAG; the -with-mihomo archives ship mihomo $MIHOMO_TAG."
 
 branch=$(git symbolic-ref --short HEAD)
 echo "release: $tag is committed and tagged; publish with: git push --atomic origin $branch $tag"
