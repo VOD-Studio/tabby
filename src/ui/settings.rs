@@ -268,8 +268,12 @@ fn value(
             Some(state) => vec![switch(app, state.enabled)],
             None => vec![Span::styled(NO_VALUE, muted)],
         },
-        Setting::LoginStart => match app.login_start {
-            Some(state) => vec![switch(app, state.enabled)],
+        Setting::LoginStart => match app.session_jobs {
+            Some(state) => vec![switch(app, state.login_start)],
+            None => vec![Span::styled(NO_VALUE, muted)],
+        },
+        Setting::BackgroundUpdates => match app.session_jobs {
+            Some(state) => vec![switch(app, state.background_updates)],
             None => vec![Span::styled(NO_VALUE, muted)],
         },
         Setting::Dns => match app.dns_overrides().len() {
@@ -386,7 +390,10 @@ mod tests {
         let (indices, titles) = headings(&Setting::ALL);
         assert_eq!(indices, (0..Setting::ALL.len()).collect::<Vec<_>>());
         assert_eq!(titles, ["基础", "端口", "TUN", "维护", "托管内核"]);
-        let external: Vec<Setting> = Setting::ALL[..Setting::ALL.len() - 7].to_vec();
+        let external: Vec<Setting> = Setting::ALL
+            .into_iter()
+            .take_while(|setting| *setting != Setting::CoreBinary)
+            .collect();
         let (indices, titles) = headings(&external);
         assert_eq!(indices, (0..external.len()).collect::<Vec<_>>());
         assert_eq!(titles, ["基础", "端口", "TUN", "维护"]);

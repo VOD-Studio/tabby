@@ -36,13 +36,12 @@ pub enum CorePhase {
     Stopped,
 }
 
-/// Whether the kernel starts at login, and whether it can.
+/// Jobs installed with the systemd user manager or launchd.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LoginStart {
-    /// There is a systemd user manager to keep the unit.
+pub struct SessionJobs {
     pub supported: bool,
-    /// The unit is there.
-    pub enabled: bool,
+    pub login_start: bool,
+    pub background_updates: bool,
 }
 
 /// News from the work the app spawned on the managed core.
@@ -96,10 +95,12 @@ pub enum CoreEvent {
     Setcap(Result<Graphical, CoreError>),
     /// The capabilities are set and the kernel started again, or not.
     Authorized(Result<(), CoreError>),
-    /// Whether the kernel starts at login, as the unit file says.
-    LoginStart(LoginStart),
+    /// Which jobs are installed for this user.
+    SessionJobs(SessionJobs),
     /// The `登录时启动` row ended: whether it is on now.
     LoginStarted(Result<bool, CoreError>),
+    /// The `后台更新订阅` row ended: whether it is on now.
+    BackgroundUpdatesSet(Result<bool, CoreError>),
     /// Whether the system proxy points at the kernel, as tabby left it.
     SystemProxy(SystemProxy),
     /// The `系统代理` row ended: whether it is on now.
@@ -206,7 +207,7 @@ impl App {
                 self.load_subscriptions();
                 self.say_tun_dropped();
                 self.check_authority();
-                self.check_login_start();
+                self.check_session_jobs();
                 self.check_system_proxy();
             }
             // Nothing downloaded yet: look up what there is to download, and
@@ -249,7 +250,8 @@ impl App {
             CoreEvent::SystemProxy(_)
             | CoreEvent::SystemProxySet(_)
             | CoreEvent::ProxyDangling(_)
-            | CoreEvent::LoginStart(_)
+            | CoreEvent::SessionJobs(_)
+            | CoreEvent::BackgroundUpdatesSet(_)
             | CoreEvent::LoginStarted(_) => self.on_session(event),
             CoreEvent::Dns { key, result } => self.on_dns(key, result),
             CoreEvent::RuleOverridesLoaded(result) => self.on_rule_overrides_loaded(result),
@@ -445,18 +447,26 @@ impl App {
         }
     }
 
-    /// What the session has of the kernel: whether it starts at login and
-    /// whether the desktop's proxy follows it.
+    /// Changes to the user's scheduled jobs and desktop proxy.
     fn on_session(&mut self, event: CoreEvent) {
         match event {
-            CoreEvent::LoginStart(state) => self.login_start = Some(state),
+            CoreEvent::SessionJobs(state) => self.session_jobs = Some(state),
             CoreEvent::LoginStarted(result) => {
                 let on = self.switched(Setting::LoginStart, result, [
                     "内核不再在登录时启动",
                     "内核会在登录时启动",
                 ]);
-                if let (Some(on), Some(state)) = (on, &mut self.login_start) {
-                    state.enabled = on;
+                if let (Some(on), Some(state)) = (on, &mut self.session_jobs) {
+                    state.login_start = on;
+                }
+            }
+            CoreEvent::BackgroundUpdatesSet(result) => {
+                let on = self.switched(Setting::BackgroundUpdates, result, [
+                    "已关闭后台更新，TUI 内仍会自动更新订阅",
+                    "已开启后台更新，退出 TUI 后仍会更新到期订阅",
+                ]);
+                if let (Some(on), Some(state)) = (on, &mut self.session_jobs) {
+                    state.background_updates = on;
                 }
             }
             CoreEvent::SystemProxy(state) => self.system_proxy = Some(state),
@@ -527,12 +537,13 @@ impl App {
         }
     }
 
-    /// Asks whether the kernel starts at login.
-    pub(super) fn check_login_start(&self) {
+    /// Reads the session jobs together: they need the same manager.
+    fn check_session_jobs(&self) {
         self.spawn_core(|core, _| async move {
-            CoreEvent::LoginStart(LoginStart {
-                supported: core.supports_login_start().await,
-                enabled: core.login_start_enabled(),
+            CoreEvent::SessionJobs(SessionJobs {
+                supported: core.supports_session_jobs().await,
+                login_start: core.login_start_enabled(),
+                background_updates: core.background_updates_enabled(),
             })
         });
     }
@@ -540,17 +551,30 @@ impl App {
     /// `登录时启动`: turns it on or off. Turning it on restarts the kernel
     /// as the unit, which takes about a second.
     pub(super) fn toggle_login_start(&mut self) {
-        let Some(state) = self.login_start else {
+        let Some(state) = self.session_jobs else {
             return;
         };
         if self.changing.contains_key(&Setting::LoginStart) {
             return;
         }
-        let on = !state.enabled;
+        let on = !state.login_start;
         self.changing.insert(Setting::LoginStart, Stage::Sending);
         self.dirty = true;
         self.spawn_core(move |core, _| async move {
             CoreEvent::LoginStarted(core.set_login_start(on).await.map(|()| on))
+        });
+    }
+
+    pub(super) fn toggle_background_updates(&mut self) {
+        let Some(state) = self.session_jobs else {
+            return;
+        };
+        let on = !state.background_updates;
+        self.changing
+            .insert(Setting::BackgroundUpdates, Stage::Sending);
+        self.dirty = true;
+        self.spawn_core(move |core, _| async move {
+            CoreEvent::BackgroundUpdatesSet(core.set_background_updates(on).await.map(|()| on))
         });
     }
 

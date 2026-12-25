@@ -299,6 +299,7 @@ fn settings_hints(app: &App) -> Vec<Hint> {
         | Setting::Ipv6
         | Setting::Tun
         | Setting::LoginStart
+        | Setting::BackgroundUpdates
         | Setting::SystemProxy
         | Setting::SubscriptionDownload => "切换",
         Setting::Reload

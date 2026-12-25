@@ -19,9 +19,6 @@ use crate::{
 /// How often the subscriptions are looked at for any that came due.
 const AUTO_CHECK: Duration = Duration::from_secs(60);
 
-/// How long after a failed automatic update the next try waits.
-const AUTO_RETRY: Duration = Duration::from_mins(30);
-
 /// How far back the speed of a download is measured.
 const RATE_WINDOW: Duration = Duration::from_secs(2);
 
@@ -260,8 +257,6 @@ pub struct SubscriptionsView {
     pub transfers: HashMap<Fetching, Transfer>,
     /// When the subscriptions are looked at next for any that came due.
     next_auto: Option<Instant>,
-    /// When an automatic update of each was last tried.
-    auto_tried: HashMap<String, Instant>,
 }
 
 impl SubscriptionsView {
@@ -672,9 +667,8 @@ impl App {
         });
     }
 
-    /// Every [`AUTO_CHECK`]: updates the subscriptions that came due. One
-    /// that failed is left alone for [`AUTO_RETRY`], so that a server that
-    /// is down is not asked every minute, with a toast each time.
+    /// Every [`AUTO_CHECK`]: updates the subscriptions that came due.
+    /// The store also tracks retries across background checks and restarts.
     pub(super) fn auto_update_due(&mut self, now: Instant) {
         if self.subscriptions_core().is_none() {
             return;
@@ -691,15 +685,9 @@ impl App {
             .due(Timestamp::now().as_second())
             .into_iter()
             .map(|sub| sub.id.clone())
-            .filter(|id| {
-                view.auto_tried
-                    .get(id)
-                    .is_none_or(|tried| now.saturating_duration_since(*tried) >= AUTO_RETRY)
-            })
             .collect();
         view.next_auto = Some(now + AUTO_CHECK);
         for id in due {
-            self.subscriptions_view.auto_tried.insert(id.clone(), now);
             self.begin_update(id, true);
         }
     }
@@ -806,6 +794,12 @@ impl App {
         let outcome = match result {
             Ok(outcome) => outcome,
             Err(err) => {
+                if let Work::AutoUpdate(id) = work
+                    && let Some(Ok(store)) = &mut view.list
+                    && let Some(sub) = store.get_mut(id)
+                {
+                    sub.defer_retry(Timestamp::now().as_second());
+                }
                 // Asking for a key is no failure; the rest outlives its toast
                 // in the log.
                 if !matches!(err, CoreError::AgeKeyNeeded) {

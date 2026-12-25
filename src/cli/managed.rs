@@ -277,7 +277,7 @@ impl LoginStart {
             core.set_login_start(value.enabled()).await?;
         }
         Ok(
-            json!({ "enabled": core.login_start_enabled(), "supported": core.supports_login_start().await }),
+            json!({ "enabled": core.login_start_enabled(), "supported": core.supports_session_jobs().await }),
         )
     }
 }

@@ -55,6 +55,9 @@ pub enum Subscriptions {
     },
     /// 开启或关闭自动更新
     SetAutoUpdate { id: String, value: Switch },
+    /// 查看或设置退出 TUI 后的订阅自动更新
+    #[command(subcommand)]
+    Background(Background),
     /// 从文件读取新的 age 私钥并更新订阅
     SetAgeKey { id: String, file: PathBuf },
     /// 查看或设置订阅下载方式
@@ -130,6 +133,15 @@ impl Subscriptions {
             Self::SetAgeKey { id, file } => {
                 let outcome = core.set_age_key(&id, &read_key(&file)?, |_| {}).await?;
                 report(&core, outcome, Some(&id), false).await
+            }
+            Self::Background(command) => {
+                if let Background::Set { value } = command {
+                    core.set_background_updates(value.enabled()).await?;
+                }
+                Ok(json!({
+                    "enabled": core.background_updates_enabled(),
+                    "supported": core.supports_session_jobs().await,
+                }))
             }
             Self::Download(command) => command.run(&core).await,
         }
@@ -237,6 +249,54 @@ pub enum DownloadRoute {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_fresh_worker_updates_only_due_urls_and_reloads_the_active_profile_once() {
+        use crate::core::testing::{self, Recorder, answer, core_at, free_port, scratch};
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+        let dir = scratch("scheduled-cli");
+        let recorder = Recorder::new(|_| answer(0, ""));
+        let port = free_port();
+        testing::serve(port, testing::Reply::Mihomo, std::time::Duration::ZERO);
+        let server = MockServer::start().await;
+        let yaml = "proxies: []\nrules:\n  - MATCH,DIRECT\n";
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(yaml))
+            .mount(&server)
+            .await;
+        let core = core_at(&dir, port, &recorder, true);
+        let url = format!("{}/sub", server.uri());
+        for _ in 0..3 {
+            core.import_url(&url, None, |_| {}).await.unwrap();
+        }
+        let file = dir.join("local.yaml");
+        fs::write(&file, yaml).unwrap();
+        let mut store = core.import_file(&file, None).await.unwrap().store;
+        fs::remove_file(file).unwrap();
+        store.subscriptions[0].updated_at = 0;
+        store.subscriptions[1].updated_at = 0;
+        store.subscriptions[1].auto_update = false;
+        store.subscriptions[3].updated_at = 0;
+        store.save(&dir.join("core/subscriptions.toml")).unwrap();
+        drop(core);
+
+        let worker = core_at(&dir, port, &recorder, true);
+        let result = update_many(&worker, true).await.unwrap();
+        assert_eq!(result["updated"][0]["applied"], true);
+        assert_eq!(result["updated"][0]["change"]["id"], store.active.unwrap());
+        assert_eq!(
+            update_many(&worker, true).await.unwrap(),
+            json!({"updated": [], "failed": []})
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 4);
+        let reloads = testing::requests_to(port)
+            .into_iter()
+            .filter(|request| request.starts_with("PUT /configs"))
+            .count();
+        assert_eq!(reloads, 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn listing_a_subscription_omits_its_source_and_key() {
         let store = Store {
@@ -249,6 +309,7 @@ mod tests {
                 auto_update: true,
                 interval_hours: 24,
                 updated_at: 8,
+                retry_after: None,
                 usage: None,
                 age_key: Some("private-age-key".to_owned()),
             }],
@@ -258,6 +319,14 @@ mod tests {
         assert_eq!(output["subscriptions"][0]["name"], "测试订阅");
         assert!(!output.to_string().contains("private-"));
     }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Background {
+    /// 查看订阅后台更新状态
+    Get,
+    /// 开启或关闭后台更新，不改变各订阅的自动更新开关
+    Set { value: Switch },
 }
 
 #[derive(Debug, Subcommand)]

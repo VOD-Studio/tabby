@@ -414,6 +414,7 @@ mod tests {
             auto_update: auto,
             interval_hours: hours,
             updated_at: 0,
+            retry_after: None,
             usage: None,
             age_key: None,
         };

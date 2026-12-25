@@ -418,6 +418,7 @@ impl ManagedCore {
             auto_update: true,
             interval_hours: DEFAULT_INTERVAL_HOURS,
             updated_at: now(),
+            retry_after: None,
             usage: fetched.usage,
             age_key,
         });
@@ -504,10 +505,10 @@ impl ManagedCore {
     ) -> Result<Option<Outcome>, CoreError> {
         let _guard = self.lock_current().await?;
         let store = self.subscriptions()?;
-        if !store.due(now()).iter().any(|sub| sub.id == id) {
+        if !store.get(id).is_some_and(|sub| sub.due(now())) {
             return Ok(None);
         }
-        self.update_locked(store, id, None, &progress)
+        self.update_locked(store, id, None, &progress, true)
             .await
             .map(Some)
     }
@@ -530,7 +531,7 @@ impl ManagedCore {
         progress: &impl Fn(Progress),
     ) -> Result<Outcome, CoreError> {
         let _guard = self.lock_current().await?;
-        self.update_locked(self.subscriptions()?, id, key, progress)
+        self.update_locked(self.subscriptions()?, id, key, progress, false)
             .await
     }
 
@@ -540,8 +541,37 @@ impl ManagedCore {
         id: &str,
         key: Option<&str>,
         progress: &impl Fn(Progress),
+        automatic: bool,
     ) -> Result<Outcome, CoreError> {
-        let sub = store.get(id).cloned().ok_or(CoreError::NoSubscription)?;
+        let reload = store.active.as_deref() == Some(id);
+        let sub = store.get_mut(id).ok_or(CoreError::NoSubscription)?;
+        if let Err(err) = self.refresh(sub, key, progress, reload).await {
+            if automatic {
+                sub.defer_retry(now());
+                self.save_subscriptions(&store)?;
+            }
+            return Err(err);
+        }
+        let name = sub.name.clone();
+        if reload {
+            self.write_config_for(&store)?;
+        }
+        self.save_subscriptions(&store)?;
+        Ok(Outcome {
+            store,
+            reload,
+            name,
+        })
+    }
+
+    /// Updates the cached profile and metadata only after validation.
+    async fn refresh(
+        &self,
+        sub: &mut Subscription,
+        key: Option<&str>,
+        progress: &impl Fn(Progress),
+        active: bool,
+    ) -> Result<(), CoreError> {
         let fetched = match sub.kind {
             Kind::Url => self.fetch(&sub.source, progress).await?,
             Kind::File => Fetched {
@@ -551,29 +581,19 @@ impl ManagedCore {
             },
         };
         let (text, age_key) = plain(&fetched.bytes, key.or(sub.age_key.as_deref()))?;
-        let prepared = self.prepare(id, &sub.name, &text).await?;
-        let reload = store.active.as_deref() == Some(id);
-        if reload {
+        let prepared = self.prepare(&sub.id, &sub.name, &text).await?;
+        if active {
             self.check_active_rules(&prepared.profile).await?;
         }
-        self.commit(id, &prepared)?;
-        if let Some(entry) = store.get_mut(id) {
-            entry.updated_at = now();
-            // No longer encrypted: the key has nothing to open.
-            entry.age_key = age_key;
-            if sub.kind == Kind::Url {
-                entry.usage = fetched.usage;
-            }
+        self.commit(&sub.id, &prepared)?;
+        sub.updated_at = now();
+        sub.retry_after = None;
+        // No longer encrypted: the key has nothing to open.
+        sub.age_key = age_key;
+        if sub.kind == Kind::Url {
+            sub.usage = fetched.usage;
         }
-        if reload {
-            self.write_config_for(&store)?;
-        }
-        self.save_subscriptions(&store)?;
-        Ok(Outcome {
-            store,
-            reload,
-            name: sub.name,
-        })
+        Ok(())
     }
 
     /// Makes subscription `id` the one the kernel runs.
@@ -642,6 +662,7 @@ impl ManagedCore {
         let mut store = self.subscriptions()?;
         let entry = store.get_mut(id).ok_or(CoreError::NoSubscription)?;
         entry.auto_update = on;
+        entry.retry_after = None;
         let name = entry.name.clone();
         self.save_subscriptions(&store)?;
         Ok(Outcome {
@@ -850,6 +871,45 @@ mod tests {
 
         assert_ne!(first.unwrap().is_some(), second.unwrap().is_some());
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_scheduled_fetch_defers_other_workers_but_not_a_manual_update() {
+        let server = serve(SUB, &[]).await;
+        let (first, recorder, dir) = core("scheduled-retry");
+        let mut store = first
+            .import_url(&url(&server), None, |_| {})
+            .await
+            .unwrap()
+            .store;
+        let id = store.active.clone().unwrap();
+        store.get_mut(&id).unwrap().updated_at = 0;
+        first.save_subscriptions(&store).unwrap();
+        let before = config_of(&dir);
+        server.reset().await;
+
+        let started = now();
+        assert!(matches!(
+            first.update_due(&id, |_| {}).await,
+            Err(CoreError::Fetch(_))
+        ));
+        let second = core_at(&dir, first.state.port, &recorder, false);
+        assert!(second.update_due(&id, |_| {}).await.unwrap().is_none());
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(config_of(&dir), before);
+        let saved = second.subscriptions().unwrap();
+        let sub = saved.get(&id).unwrap();
+        assert_eq!(sub.updated_at, 0);
+        assert!((started + 1800..=now() + 1800).contains(&sub.retry_after.unwrap()));
+
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(OTHER))
+            .mount(&server)
+            .await;
+        let updated = second.update(&id, |_| {}).await.unwrap();
+        assert!(updated.store.get(&id).unwrap().retry_after.is_none());
+        assert!(config_of(&dir).contains("name: b"));
         fs::remove_dir_all(dir).unwrap();
     }
 

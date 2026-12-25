@@ -90,9 +90,12 @@ tabby rules override list --json
 tabby subscriptions import --file direct.yaml --json
 tabby subscriptions list --json
 tabby subscriptions update --due --json
+tabby subscriptions background get --json
 ```
 
-`core` 和 `subscriptions` 使用 `config.toml` 的 `[core]`。要在 TUI 关闭时自动更新订阅，可由定时器调用 `subscriptions update --due`。订阅列表省略来源地址和 age 私钥。导入支持 `--url-stdin` 和 `--age-key-file`，便于通过管道或文件传入这些值。
+`core` 和 `subscriptions` 使用 `config.toml` 的 `[core]`。`tabby subscriptions background set on` 开启后台更新，`set off` 关闭。已有自己的定时器时，可继续调用 `tabby subscriptions update --due`，无需再开启后台更新。
+
+订阅列表省略来源地址和 age 私钥。导入支持 `--url-stdin` 和 `--age-key-file`，便于通过管道或文件传入这些值。
 
 `rules override` 使用同一个 `[core]`。前置规则跨订阅切换和自动更新生效。用 `set <序号> <规则>` 修改、`remove <序号>` 删除、`move <原序号> <新序号>` 调整优先级，或用 `clear` 清空。序号从 1 开始。在 TUI 规则页按 `o` 可编辑同一份列表。
 
@@ -150,6 +153,8 @@ default = "core"
 省略 `binary` 时，Tabby 优先使用数据目录里的 `mihomo`（也会将随包内核复制到这里），其次查找 `PATH`。找不到内核时会询问是否下载。设置页可管理内核升级、TUN、DNS、登录启动与系统代理。
 
 退出 Tabby 后，托管内核会继续运行。需要停止时，在设置页选择「停止内核」。默认 Mixed 端口为 `7890`，运行多个客户端时应使用不同端口，并只在一套内核上启用 TUN 自动路由。
+
+要在退出 TUI 后继续更新订阅，按 `7`，在「托管内核」下开启「后台更新订阅」（默认关闭）。Linux 需要 systemd 用户管理器，macOS 需要 launchd 图形登录会话。后台任务约每 5 分钟检查一次，只更新已到期且开启自动更新的 URL 订阅。按 `8` 进入订阅页，用 `t` 切换单份订阅的自动更新，`i` 设置间隔。
 
 <details>
 <summary>运行机制与安全须知</summary>

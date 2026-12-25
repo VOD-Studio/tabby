@@ -12,7 +12,7 @@ use super::{
 };
 
 /// `text` as the content of an XML element.
-fn xml(text: &str) -> String {
+pub(super) fn xml(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -131,12 +131,9 @@ impl ManagedCore {
 
     /// What `launchctl print` says of the job; `None` when it is not
     /// loaded.
-    async fn print_job(&self, uid: u32) -> Option<String> {
+    async fn print_job(&self, service: &str) -> Option<String> {
         let asked = self
-            .exec(Cmd::new(
-                "launchctl",
-                ["print".to_owned(), self.service(uid)],
-            ))
+            .exec(Cmd::new("launchctl", ["print", service]))
             .await
             .ok()?;
         asked
@@ -146,7 +143,7 @@ impl ManagedCore {
     }
 
     pub(super) async fn launchd_status(&self, uid: u32) -> Status {
-        self.print_job(uid)
+        self.print_job(&self.service(uid))
             .await
             .map_or(Status::Inactive, |text| parse_print(&text))
     }
@@ -166,6 +163,15 @@ impl ManagedCore {
             self.fresh_log()
                 .map_err(|err| CoreError::io("cannot open core.log", err))?,
         );
+        self.bootstrap(uid, plist, action).await
+    }
+
+    pub(super) async fn bootstrap(
+        &self,
+        uid: u32,
+        plist: &Path,
+        action: Action,
+    ) -> Result<(), CoreError> {
         self.exec_checked(
             action,
             Cmd::new(
@@ -203,20 +209,21 @@ impl ManagedCore {
     /// after `ExitTimeOut`), and waits until it is gone, so that it can be
     /// loaded again at once. A job that is not loaded is already stopped.
     pub(super) async fn launchd_stop(&self, uid: u32) -> Result<(), CoreError> {
-        if self.print_job(uid).await.is_none() {
+        self.unload_job(&self.service(uid), Action::Stop).await
+    }
+
+    pub(super) async fn unload_job(&self, service: &str, action: Action) -> Result<(), CoreError> {
+        if self.print_job(service).await.is_none() {
             return Ok(());
         }
-        self.exec_checked(
-            Action::Stop,
-            Cmd::new("launchctl", ["bootout".to_owned(), self.service(uid)]),
-        )
-        .await?;
+        self.exec_checked(action, Cmd::new("launchctl", ["bootout", service]))
+            .await?;
         let deadline = Instant::now() + self.timing.stop_grace;
-        while self.print_job(uid).await.is_some() {
+        while self.print_job(service).await.is_some() {
             if Instant::now() >= deadline {
                 return Err(CoreError::Command {
-                    action: Action::Stop,
-                    message: format!("{} is still loaded", self.service(uid)),
+                    action,
+                    message: format!("{service} is still loaded"),
                 });
             }
             tokio::time::sleep(STOP_POLL).await;
@@ -451,7 +458,7 @@ mod tests {
         let recorder = launchd(port, Duration::ZERO, false);
         let core = mac_core(&dir, port, &recorder);
         let agent = dir.join(format!("units/{UNIT}.plist"));
-        assert!(core.supports_login_start().await);
+        assert!(core.supports_session_jobs().await);
         core.ensure_running(|_| {}).await.unwrap();
 
         core.set_login_start(true).await.unwrap();

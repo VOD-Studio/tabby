@@ -56,6 +56,7 @@ pub fn core_title(err: &CoreError) -> String {
             Action::Validate => "无法检查订阅",
             Action::Authorize => "无法授权内核",
             Action::Autostart => "无法设置登录时启动",
+            Action::Schedule => "无法设置后台更新订阅",
             Action::SystemProxy => "无法设置系统代理",
         }
         .to_owned(),
@@ -73,7 +74,7 @@ pub fn core_title(err: &CoreError) -> String {
         CoreError::NoSubscription => "找不到这个订阅".to_owned(),
         CoreError::ActiveSubscription => "正在使用的订阅不能删除".to_owned(),
         CoreError::SourceGone(_) => "订阅文件已不存在".to_owned(),
-        CoreError::NeedsServiceManager => "登录时启动需要 systemd 或 launchd".to_owned(),
+        CoreError::NeedsServiceManager => "需要 systemd 或 launchd".to_owned(),
         CoreError::NoDesktopProxy => "当前桌面不支持系统代理".to_owned(),
         CoreError::AgeKeyNeeded => "订阅已加密，需要 age 密钥".to_owned(),
         CoreError::Age(Fault::NotAKey) => "不是 age 私钥".to_owned(),

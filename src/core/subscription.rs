@@ -55,12 +55,30 @@ pub struct Subscription {
     /// Unix seconds of the last import or update.
     #[serde(default)]
     pub updated_at: i64,
+    /// Earliest automatic retry after a failure, shared by the TUI and
+    /// the session timer. Manual updates never wait for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
     /// The age secret key the subscription is encrypted to; kept with the
     /// rest of the list, which only its owner can read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub age_key: Option<String>,
+}
+
+impl Subscription {
+    pub fn defer_retry(&mut self, now: i64) {
+        self.retry_after = Some(now.saturating_add(30 * 60));
+    }
+
+    pub(super) fn due(&self, now: i64) -> bool {
+        let interval = i64::from(self.interval_hours.max(1)) * 3600;
+        self.kind == Kind::Url
+            && self.auto_update
+            && self.updated_at.saturating_add(interval) <= now
+            && self.retry_after.is_none_or(|retry| retry <= now)
+    }
 }
 
 fn yes() -> bool {
@@ -120,12 +138,7 @@ impl Store {
     pub fn due(&self, now: i64) -> Vec<&Subscription> {
         self.subscriptions
             .iter()
-            .filter(|sub| {
-                let interval = i64::from(sub.interval_hours.max(1)) * 3600;
-                sub.kind == Kind::Url
-                    && sub.auto_update
-                    && sub.updated_at.saturating_add(interval) <= now
-            })
+            .filter(|sub| sub.due(now))
             .collect()
     }
 }
@@ -391,6 +404,7 @@ mod tests {
             auto_update: auto,
             interval_hours: hours,
             updated_at,
+            retry_after: None,
             usage: None,
             age_key: None,
         }
@@ -446,6 +460,7 @@ mod tests {
                     auto_update: false,
                     interval_hours: 6,
                     updated_at: 1_700_000_000,
+                    retry_after: Some(1_700_003_600),
                     usage: Some(Usage {
                         upload: 1,
                         download: 2,
@@ -462,6 +477,7 @@ mod tests {
                     auto_update: true,
                     interval_hours: DEFAULT_INTERVAL_HOURS,
                     updated_at: 0,
+                    retry_after: None,
                     usage: None,
                     age_key: None,
                 },

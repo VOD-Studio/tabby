@@ -52,7 +52,7 @@ mod rule_overrides;
 mod subscriptions;
 
 pub use dns::DnsView;
-pub use managed::{CoreEvent, CorePhase, LoginStart};
+pub use managed::{CoreEvent, CorePhase, SessionJobs};
 pub use rule_overrides::{RuleKey, RuleOverridesView};
 pub use subscriptions::{Ask, Fetching, SubEvent, SubscriptionsView, Transfer};
 
@@ -2099,13 +2099,15 @@ pub enum Setting {
     Dns,
     /// The way subscriptions are downloaded.
     SubscriptionDownload,
+    /// Checks for due URL subscriptions even after the TUI exits.
+    BackgroundUpdates,
     /// Stops the managed core.
     StopCore,
 }
 
 impl Setting {
     /// Top to bottom, as the page lists them.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Mode,
         Self::AllowLan,
         Self::LogLevel,
@@ -2127,6 +2129,7 @@ impl Setting {
         Self::SystemProxy,
         Self::Dns,
         Self::SubscriptionDownload,
+        Self::BackgroundUpdates,
         Self::StopCore,
     ];
 
@@ -2145,6 +2148,7 @@ impl Setting {
             | Self::SystemProxy
             | Self::Dns
             | Self::SubscriptionDownload
+            | Self::BackgroundUpdates
             | Self::StopCore => "托管内核",
         }
     }
@@ -2166,6 +2170,7 @@ impl Setting {
             Self::SystemProxy => "系统代理",
             Self::Dns => "DNS 覆盖",
             Self::SubscriptionDownload => "订阅下载",
+            Self::BackgroundUpdates => "后台更新订阅",
             Self::CoreBinary => "内核",
             Self::Upgrade | Self::UpgradeCore => "升级内核",
         }
@@ -2205,6 +2210,7 @@ impl Setting {
                 | Self::SystemProxy
                 | Self::Dns
                 | Self::SubscriptionDownload
+                | Self::BackgroundUpdates
                 | Self::StopCore
         )
     }
@@ -2230,8 +2236,7 @@ pub enum Gate {
     SelfManaged,
     /// A managed core listens on its Mixed port alone.
     MixedOnly,
-    /// The login start is a unit of the systemd user manager, or a launch
-    /// agent.
+    /// The setting installs a user unit or launch agent.
     NeedsServiceManager,
     /// The desktop has no system proxy tabby can set.
     NoDesktopProxy,
@@ -2247,7 +2252,7 @@ impl Gate {
             Self::MixedOnly => "托管内核只用 Mixed 端口",
             Self::NeedsMihomo => "需要 mihomo",
             Self::NoDesktopProxy => "当前桌面不支持系统代理",
-            Self::NeedsServiceManager => "登录时启动需要 systemd 或 launchd",
+            Self::NeedsServiceManager => "需要 systemd 或 launchd",
             Self::Missing => "内核没有提供这一项",
         })
     }
@@ -2519,9 +2524,8 @@ pub struct App {
     /// Whether the managed kernel's file has the capabilities TUN needs, as
     /// last looked; `None` until it was.
     pub tun_authorized: Option<bool>,
-    /// Whether the managed kernel starts at login, as last looked; `None`
-    /// until it was.
-    pub login_start: Option<LoginStart>,
+    /// Jobs installed with the user's service manager; `None` until checked.
+    pub session_jobs: Option<SessionJobs>,
     /// Whether the system proxy points at the managed kernel, as last
     /// looked; `None` until it was.
     pub system_proxy: Option<SystemProxy>,
@@ -2678,7 +2682,7 @@ impl App {
             outbox,
             core_phase,
             tun_authorized: None,
-            login_start: None,
+            session_jobs: None,
             system_proxy: None,
             suspend: None,
             clipboard: None,
@@ -3898,7 +3902,8 @@ impl App {
         {
             return Gate::SelfManaged;
         }
-        if setting == Setting::LoginStart && self.login_start.is_some_and(|state| !state.supported)
+        if matches!(setting, Setting::LoginStart | Setting::BackgroundUpdates)
+            && self.session_jobs.is_some_and(|state| !state.supported)
         {
             return Gate::NeedsServiceManager;
         }
@@ -3929,6 +3934,7 @@ impl App {
             | Setting::SystemProxy
             | Setting::Dns
             | Setting::SubscriptionDownload
+            | Setting::BackgroundUpdates
             | Setting::UpgradeCore => true,
         };
         match (reported, clash) {
@@ -3966,6 +3972,7 @@ impl App {
             | Setting::SystemProxy
             | Setting::Dns
             | Setting::SubscriptionDownload
+            | Setting::BackgroundUpdates
             | Setting::UpgradeCore => None,
             Setting::AllowLan => Some(Change::Patch(Patch::AllowLan(flip(configs.allow_lan)))),
             Setting::LogLevel => Some(Change::Patch(Patch::LogLevel(next_kernel_log_level(
@@ -3995,6 +4002,7 @@ impl App {
             (Setting::SystemProxy, _) => self.toggle_system_proxy(),
             (Setting::Dns, _) => self.open_dns(),
             (Setting::SubscriptionDownload, _) => self.cycle_subscription_download(),
+            (Setting::BackgroundUpdates, _) => self.toggle_background_updates(),
             // The kernel needs the capabilities before it can run a TUN.
             (Setting::Tun, Some(change @ Change::Patch(Patch::Tun(true)))) if self.is_managed() => {
                 self.ask_enable_tun(change);
@@ -10426,6 +10434,7 @@ secret = "b-secret"
                         | Setting::SystemProxy
                         | Setting::Dns
                         | Setting::SubscriptionDownload
+                        | Setting::BackgroundUpdates
                         | Setting::StopCore
                 )
             })
@@ -10774,6 +10783,7 @@ secret = "b-secret"
             auto_update: false,
             interval_hours: 24,
             updated_at: 0,
+            retry_after: None,
             usage: None,
             age_key: None,
         };
@@ -12030,6 +12040,16 @@ secret = "b-secret"
         app.on_tick(now + Duration::from_mins(29));
         assert!(app.subscriptions_view.busy.is_empty());
         assert_eq!(requests_for(&server).await, 1);
+        // The timer also sees the cooldown. Advance its wall clock by
+        // aging the persisted deadline, then refresh the page's copy.
+        let path = dir.join("core/subscriptions.toml");
+        let mut store = crate::core::Store::load(&path).unwrap();
+        let retry = store.subscriptions[0].retry_after.unwrap();
+        assert_eq!(store.due(retry - 1).len(), 0);
+        assert_eq!(store.due(retry).len(), 1);
+        store.subscriptions[0].retry_after = Some(retry - 31 * 60);
+        store.save(&path).unwrap();
+        app.subscriptions_view.list = Some(Ok(store));
         app.on_tick(now + Duration::from_mins(31));
         assert_eq!(app.subscriptions_view.busy.len(), 1);
         pump_until(&mut app, &mut rx, |app| {
@@ -12101,12 +12121,13 @@ secret = "b-secret"
         let recorder = updating_systemd(port, true, "");
         let core = Arc::new(testing::core_at(&dir, port, &recorder, true));
         let (mut app, mut rx) = managed_settings_on(core, Setting::LoginStart).await;
-        pump_until(&mut app, &mut rx, |app| app.login_start.is_some()).await;
+        pump_until(&mut app, &mut rx, |app| app.session_jobs.is_some()).await;
         assert_eq!(
-            app.login_start,
-            Some(LoginStart {
+            app.session_jobs,
+            Some(SessionJobs {
                 supported: true,
-                enabled: false
+                login_start: false,
+                background_updates: false,
             })
         );
         let screen = draw(&app);
@@ -12122,7 +12143,7 @@ secret = "b-secret"
         })
         .await;
         assert!(unit.exists());
-        assert!(app.login_start.is_some_and(|state| state.enabled));
+        assert!(app.session_jobs.is_some_and(|state| state.login_start));
         assert!(toasted(&app, "内核会在登录时启动"), "{:?}", app.toasts);
 
         key_press(&mut app, KeyCode::Enter);
@@ -12131,8 +12152,34 @@ secret = "b-secret"
         })
         .await;
         assert!(!unit.exists());
-        assert!(app.login_start.is_some_and(|state| !state.enabled));
+        assert!(app.session_jobs.is_some_and(|state| !state.login_start));
         assert!(toasted(&app, "内核不再在登录时启动"), "{:?}", app.toasts);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_background_update_switch_is_independent_of_login_start_and_survives_a_new_tui() {
+        let dir = testing::scratch("app-subscription-timer");
+        let port = testing::free_port();
+        let recorder = updating_systemd(port, true, "");
+        let setting = Setting::BackgroundUpdates;
+        for (before, after) in [('关', '开'), ('开', '关')] {
+            let core = Arc::new(testing::core_at(&dir, port, &recorder, true));
+            let (mut app, mut rx) = managed_settings_on(Arc::clone(&core), setting).await;
+            pump_until(&mut app, &mut rx, |app| app.session_jobs.is_some()).await;
+            let shows = |app: &App, value| {
+                screen_text(app, 60, 20)
+                    .lines()
+                    .any(|line| line.contains("后台更新订阅") && line.contains(value))
+            };
+            assert!(shows(&app, before));
+            key_press(&mut app, KeyCode::Enter);
+            key_press(&mut app, KeyCode::Enter);
+            pump_until(&mut app, &mut rx, |app| !app.is_changing(setting)).await;
+            assert!(shows(&app, after));
+            assert!(!core.login_start_enabled());
+            assert_eq!(core.background_updates_enabled(), after == '开');
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -12143,10 +12190,11 @@ secret = "b-secret"
         let recorder = updating_systemd(port, true, "");
         let core = Arc::new(testing::core_at(&dir, port, &recorder, true));
         let (mut app, mut rx) = managed_settings_on(core, Setting::LoginStart).await;
-        pump_until(&mut app, &mut rx, |app| app.login_start.is_some()).await;
-        app.login_start = Some(LoginStart {
+        pump_until(&mut app, &mut rx, |app| app.session_jobs.is_some()).await;
+        app.session_jobs = Some(SessionJobs {
             supported: false,
-            enabled: false,
+            login_start: false,
+            background_updates: false,
         });
         let screen = draw(&app);
         assert!(
@@ -12158,12 +12206,18 @@ secret = "b-secret"
 
         key_press(&mut app, KeyCode::Enter);
 
-        assert!(
-            toasted(&app, "登录时启动需要 systemd 或 launchd"),
-            "{:?}",
-            app.toasts
-        );
+        assert!(toasted(&app, "需要 systemd 或 launchd"), "{:?}", app.toasts);
         assert!(!app.is_changing(Setting::LoginStart));
+        app.settings_view.cursor = app
+            .settings()
+            .iter()
+            .position(|row| *row == Setting::BackgroundUpdates)
+            .unwrap();
+        assert!(draw(&app).lines().any(|line| {
+            line.contains("后台更新订阅") && line.contains("需要 systemd 或 launchd")
+        }));
+        key_press(&mut app, KeyCode::Enter);
+        assert!(!app.is_changing(Setting::BackgroundUpdates));
         assert!(!dir.join("units").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -24,7 +24,7 @@
 - 不内嵌 Go 内核（FlClash 的 FlClashCore 做法），只用官方 mihomo 二进制，通过 external-controller 控制。
 - 不支持 JS 脚本覆写（需要嵌入 JS 引擎）。
 - 不常驻 root 进程，不做 FlClash 的 helper 服务（理由见 §2、§8）。
-- tabby 退出期间不更新订阅（FlClash 同样只在 App 运行时更新）。
+- 不为订阅更新常驻额外的 tabby 进程。退出后的更新交给可选的用户定时任务。
 - 不做 macOS / Windows 的授权和自启；进程管理的后备方案（§5.3）保持可移植，其余只在 Linux 上验证。
 
 ## 2. FlClash 调研结论
@@ -155,7 +155,7 @@ flowchart LR
 
 ### 7.1 订阅
 
-- 模型（`subscriptions.toml`）：`id`、`name`、`kind`（`url` / `file`）、`url` 或原始文件路径、`auto_update`（默认开）、`interval_hours`（默认 24，与 FlClash 一致）、`updated_at`、`usage`（upload / download / total / expire）、`age_key`（可选），以及 `active`（当前订阅的 id）。
+- 模型（`subscriptions.toml`）：`id`、`name`、`kind`（`url` / `file`）、`url` 或原始文件路径、`auto_update`（默认开）、`interval_hours`（默认 24，与 FlClash 一致）、`updated_at`、`retry_after`（自动更新失败后最早重试时间）、`usage`（upload / download / total / expire）、`age_key`（可选），以及 `active`（当前订阅的 id）。
 - 导入 URL：
   - UA 用 `tabby/v<版本> clash-verge Platform/<os>`。服务端多半按 UA 里是否有 `clash` 字样决定返回 clash-meta 格式；带上 `clash-verge` 是照 FlClash 的做法。
   - 名字：先取 `content-disposition` 的 `filename*=UTF-8''…`（按百分号解码），再取 `filename=`，都没有就用 URL 的 host。
@@ -186,7 +186,7 @@ flowchart LR
   4. 两次都不通过：拒绝导入，错误信息取 mihomo 输出的第一条 error。
 - 写入都先写临时文件再 `rename`，所以更新失败时旧文件不受影响。
 - 切换：在订阅页按 `Enter` → 用新订阅重新生成 `config.yaml` → `PUT /configs?force=true`（body 的 `path` 为空，即重新加载 `-f` 指定的文件）→ 复用主方案第 41 项的 `reload_visited`。
-- 自动更新：tabby 运行期间每分钟检查一次，到期的订阅在后台更新。当前订阅更新后重新生成配置并重载；失败时保留旧内容，弹 error。
+- 自动更新：TUI 连接托管内核时每分钟检查一次。另可在「设置 → 托管内核 → 后台更新订阅」开启用户定时任务，退出 TUI 后仍会检查到期的 URL 订阅。当前订阅更新后重新生成配置，内核运行时重载；下载或校验失败时保留旧内容，30 分钟后再试。
 - 删除：需要确认。当前订阅不能删，提示 `先切换到其他订阅`。
 
 ### 7.2 运行配置生成

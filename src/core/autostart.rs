@@ -10,12 +10,14 @@ use std::{
 use super::{Action, CoreError, ManagedCore, runner::Cmd, supervisor::Mode};
 use crate::os::Os;
 
-/// `arg` as one word of an `ExecStart=` line: in double quotes, with what
-/// systemd reads in them (`\`, `"` and the `%` of its specifiers) escaped.
-fn word(arg: &str) -> String {
+/// One quoted word of an `ExecStart=` or `Environment=` line, escaping
+/// special characters and the `%` of systemd's specifiers.
+pub(super) fn word(arg: &str) -> String {
     let escaped = arg
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
         .replace('%', "%%");
     format!("\"{escaped}\"")
 }
@@ -41,9 +43,8 @@ impl ManagedCore {
         self.unit_path().is_some_and(|path| path.exists())
     }
 
-    /// Whether the login start can be had: it takes the systemd user
-    /// manager, or launchd.
-    pub async fn supports_login_start(&self) -> bool {
+    /// Whether the user can install jobs for systemd or launchd.
+    pub async fn supports_session_jobs(&self) -> bool {
         self.unit_dir.is_some() && matches!(self.mode().await, Mode::Systemd | Mode::Launchd(_))
     }
 
@@ -71,7 +72,7 @@ impl ManagedCore {
     /// kernel that is running is left to run.
     pub async fn set_login_start(&self, on: bool) -> Result<(), CoreError> {
         let _guard = self.lock_current().await?;
-        if !self.supports_login_start().await {
+        if !self.supports_session_jobs().await {
             return Err(CoreError::NeedsServiceManager);
         }
         let Some(path) = self.unit_path() else {
@@ -196,7 +197,7 @@ mod tests {
         let recorder = manager(true);
         let core = core_at(&dir, port, &recorder, true);
         let binary = dir.join("mihomo");
-        assert!(core.supports_login_start().await);
+        assert!(core.supports_session_jobs().await);
         assert!(!core.login_start_enabled());
 
         core.set_login_start(true).await.unwrap();
@@ -264,7 +265,7 @@ mod tests {
         let recorder = Recorder::new(|_| answer(1, "offline\n"));
         let core = core_at(&dir, free_port(), &recorder, false);
 
-        assert!(!core.supports_login_start().await);
+        assert!(!core.supports_session_jobs().await);
         let err = core.set_login_start(true).await.unwrap_err();
 
         assert!(matches!(err, CoreError::NeedsServiceManager), "{err:?}");

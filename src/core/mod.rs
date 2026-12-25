@@ -14,6 +14,7 @@ mod profiles;
 mod rule_overrides;
 mod runner;
 mod runtime;
+mod schedule;
 mod settings;
 mod state;
 mod subscription;
@@ -155,6 +156,7 @@ pub enum Action {
     Validate,
     Authorize,
     Autostart,
+    Schedule,
     SystemProxy,
 }
 
@@ -168,6 +170,7 @@ impl std::fmt::Display for Action {
             Self::Validate => "check the subscription",
             Self::Authorize => "authorize the kernel",
             Self::Autostart => "set up the start at login",
+            Self::Schedule => "schedule subscription updates",
             Self::SystemProxy => "set the system proxy",
         })
     }
@@ -222,7 +225,7 @@ pub enum CoreError {
     SourceGone(PathBuf),
     /// There is no systemd user manager or launchd GUI domain (or home
     /// directory) to keep a unit in.
-    #[error("the start at login needs the systemd user manager or launchd")]
+    #[error("this requires the systemd user manager or launchd")]
     NeedsServiceManager,
     /// The desktop has no system proxy tabby knows how to set.
     #[error("the desktop has no system proxy tabby can set")]
