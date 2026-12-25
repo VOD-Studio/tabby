@@ -5,6 +5,24 @@ All notable changes to tabby are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-25
+
+The `-with-mahoro` archives ship mahoro v1.19.34; the `-with-mihomo` archives ship mihomo v1.19.36.
+
+### Added
+
+- subscriptions: schedule updates after the tui exits
+- subscriptions: enable background updates by default
+- ui: display mahoro kernel identity
+- proxies: support smart groups and unfixing
+- core: support mahoro as default managed core
+
+### Fixed
+
+- cli: parse core dns set values as json
+- ci: satisfy rust 1.101 clippy checks
+- deps: resolve rustsec advisories and yanked crates
+
 ## [0.5.1] - 2026-12-04
 
 The `-with-mihomo` archives ship mihomo v1.19.33.
