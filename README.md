@@ -37,7 +37,7 @@ Homebrew 与 Arch 包不附带内核，可由 tabby 下载或另行安装 `mahor
 
 ```sh
 # Linux x86_64，带 mahoro（也可选择 -with-mihomo）
-archive='tabby-0.5.1-x86_64-unknown-linux-gnu-with-mahoro.tar.gz'
+archive='tabby-0.6.0-x86_64-unknown-linux-gnu-with-mahoro.tar.gz'
 awk -v archive="$archive" '$2 == archive' SHA256SUMS | sha256sum --check -
 ```
 
