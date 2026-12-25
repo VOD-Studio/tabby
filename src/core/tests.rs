@@ -100,7 +100,7 @@ async fn a_transient_unit_runs_the_kernel_and_the_secret_stays_off_the_command_l
 
     result.unwrap();
     assert_eq!(steps, [Step::Starting, Step::WaitingController]);
-    let binary = dir.join("mihomo");
+    let binary = dir.join("mahoro");
     let home = dir.join("core/home");
     assert_eq!(
         recorder.runs("systemd-run"),
@@ -449,14 +449,17 @@ fn without_a_configured_kernel_the_one_tabby_keeps_is_used_once_it_is_there() {
     let dir = scratch("kept");
     let recorder = Recorder::new(|_| answer(0, ""));
     let core = core_without_binary(&dir, free_port(), &recorder);
-    let kept = dir.join("core/bin/mihomo");
+    let kept = dir.join("core/bin/mahoro");
     assert_eq!(core.binary_path(), kept);
     assert!(!core.is_user_binary());
     // Nothing downloaded yet: not a path that was configured, so it says
     // there is nothing to point at.
     assert!(matches!(
         core.binary(),
-        Err(CoreError::NoBinary { path: None })
+        Err(CoreError::NoBinary {
+            kernel: Kernel::Mahoro,
+            path: None
+        })
     ));
 
     fs::create_dir_all(kept.parent().unwrap()).unwrap();
@@ -474,35 +477,39 @@ fn a_configured_binary_that_is_not_a_file_is_named_in_the_error() {
     core.binary = Some(missing.clone());
     assert!(matches!(
         core.binary(),
-        Err(CoreError::NoBinary { path: Some(path) }) if path == missing
+        Err(CoreError::NoBinary { path: Some(path), .. }) if path == missing
     ));
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// An executable `mihomo` in a directory of its own under `dir`.
-fn kernel_in(dir: &Path, name: &str) -> PathBuf {
+/// An executable `kernel` binary in a directory of its own under `dir`.
+fn kernel_in(dir: &Path, name: &str, kernel: Kernel) -> PathBuf {
     let bin = dir.join(name);
     fs::create_dir_all(&bin).unwrap();
-    let kernel = bin.join("mihomo");
-    fs::write(&kernel, "#!/bin/sh\n").unwrap();
-    fs::set_permissions(&kernel, fs::Permissions::from_mode(0o755)).unwrap();
-    kernel
+    let binary = bin.join(kernel.name());
+    fs::write(&binary, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    binary
 }
 
 #[test]
-fn without_a_kernel_of_its_own_tabby_runs_the_first_mihomo_on_path_and_does_not_replace_it() {
+fn without_a_kernel_of_its_own_tabby_runs_the_first_matching_binary_on_path_and_does_not_replace_it()
+ {
     let dir = scratch("on-path");
     let recorder = Recorder::new(|_| answer(0, ""));
     let mut core = core_without_binary(&dir, free_port(), &recorder);
     // Not executable, then executable: the first that can run is taken.
     let plain = dir.join("plain");
     fs::create_dir_all(&plain).unwrap();
-    fs::write(plain.join("mihomo"), "").unwrap();
-    let system = kernel_in(&dir, "system");
-    let later = kernel_in(&dir, "later");
+    fs::write(plain.join("mahoro"), "").unwrap();
+    // Another kernel on PATH is ignored when searching for mahoro.
+    let other = kernel_in(&dir, "other", Kernel::Mihomo);
+    let system = kernel_in(&dir, "system", Kernel::Mahoro);
+    let later = kernel_in(&dir, "later", Kernel::Mahoro);
     core.search_path = Some(
         env::join_paths([
             plain,
+            other.parent().unwrap().to_owned(),
             system.parent().unwrap().to_owned(),
             later.parent().unwrap().to_owned(),
         ])
@@ -510,6 +517,11 @@ fn without_a_kernel_of_its_own_tabby_runs_the_first_mihomo_on_path_and_does_not_
     );
 
     assert_eq!(core.binary().unwrap(), system);
+    assert!(core.is_user_binary());
+
+    // Switching kind to mihomo finds mihomo on PATH instead.
+    core.kernel = Kernel::Mihomo;
+    assert_eq!(core.binary().unwrap(), other);
     assert!(core.is_user_binary());
     fs::remove_dir_all(dir).unwrap();
 }
@@ -519,9 +531,9 @@ fn the_kernel_tabby_keeps_comes_before_one_on_path() {
     let dir = scratch("kept-over-path");
     let recorder = Recorder::new(|_| answer(0, ""));
     let mut core = core_without_binary(&dir, free_port(), &recorder);
-    let system = kernel_in(&dir, "system");
+    let system = kernel_in(&dir, "system", Kernel::Mahoro);
     core.search_path = Some(system.parent().unwrap().as_os_str().to_owned());
-    let kept = dir.join("core/bin/mihomo");
+    let kept = dir.join("core/bin/mahoro");
     fs::create_dir_all(kept.parent().unwrap()).unwrap();
     fs::write(&kept, "").unwrap();
 
@@ -535,17 +547,17 @@ fn a_relative_path_entry_is_not_searched_for_a_kernel() {
     let dir = scratch("relative-path");
     let recorder = Recorder::new(|_| answer(0, ""));
     let mut core = core_without_binary(&dir, free_port(), &recorder);
-    let kernel = kernel_in(&dir, "bin");
+    let kernel = kernel_in(&dir, "bin", Kernel::Mahoro);
     // A relative entry that does lead to it from where the tests run: it
     // would be found if relative entries were searched.
     let up = "../".repeat(env::current_dir().unwrap().components().count() - 1);
     let relative = PathBuf::from(up).join(kernel.parent().unwrap().strip_prefix("/").unwrap());
-    assert!(relative.join("mihomo").is_file());
+    assert!(relative.join("mahoro").is_file());
     core.search_path = Some(relative.into_os_string());
 
     assert!(matches!(
         core.binary(),
-        Err(CoreError::NoBinary { path: None })
+        Err(CoreError::NoBinary { path: None, .. })
     ));
     assert!(!core.is_user_binary());
     fs::remove_dir_all(dir).unwrap();

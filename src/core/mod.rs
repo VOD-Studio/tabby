@@ -71,6 +71,25 @@ const FETCH_IDLE: Duration = Duration::from_secs(20);
 /// one waits twice as long.
 const FETCH_PAUSE: Duration = Duration::from_secs(1);
 
+/// Which kernel binary the managed core runs and downloads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kernel {
+    #[default]
+    Mahoro,
+    Mihomo,
+}
+
+impl Kernel {
+    /// Executable and display name of this kernel.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mahoro => "mahoro",
+            Self::Mihomo => "mihomo",
+        }
+    }
+}
+
 /// Where the managed core keeps its files, under `<data>/core/`.
 #[derive(Debug, Clone)]
 struct Paths {
@@ -110,14 +129,16 @@ impl Paths {
 
     /// The kernel tabby keeps: downloaded, or copied from the one shipped
     /// with tabby.
-    fn bin(&self) -> PathBuf {
-        self.root.join("bin").join("mihomo")
+    fn bin(&self, kernel: Kernel) -> PathBuf {
+        self.root.join("bin").join(kernel.name())
     }
 
     /// Which copy of the shipped kernel `bin` is, when it is one (see
     /// [`ManagedCore::seed`]).
-    fn seeded(&self) -> PathBuf {
-        self.root.join("bin").join("mihomo.shipped")
+    fn seeded(&self, kernel: Kernel) -> PathBuf {
+        self.root
+            .join("bin")
+            .join(format!("{}.shipped", kernel.name()))
     }
 
     /// What the system proxy was before tabby pointed it at the kernel.
@@ -182,8 +203,11 @@ pub enum CoreError {
     /// There is no kernel to run: `path` is where `[core].binary` points
     /// when it does not hold a file, `None` when tabby has not downloaded
     /// one yet and there is none on `$PATH`.
-    #[error("no mihomo binary")]
-    NoBinary { path: Option<PathBuf> },
+    #[error("no {} binary", kernel.name())]
+    NoBinary {
+        kernel: Kernel,
+        path: Option<PathBuf>,
+    },
     /// Something other than the managed kernel answers on its port.
     #[error("port {0} is taken by another program")]
     PortTaken(u16),
@@ -283,13 +307,15 @@ struct Timing {
 #[derive(Debug)]
 pub struct ManagedCore {
     paths: Paths,
+    /// `[core].kind`: which kernel binary tabby looks up, seeds and downloads.
+    kernel: Kernel,
     /// `[core].binary`.
     binary: Option<PathBuf>,
-    /// `$PATH`, where a `mihomo` installed on the system is looked for when
+    /// `$PATH`, where a kernel installed on the system is looked for when
     /// there is neither `[core].binary` nor a kernel tabby keeps.
     search_path: Option<OsString>,
     /// Where the kernel shipped with tabby would be
-    /// (`<prefix>/lib/tabby/mihomo`).
+    /// (`<prefix>/lib/tabby/<kernel>`).
     shipped: Option<PathBuf>,
     state: State,
     /// What `settings.toml` says, and what is changed since.
@@ -326,18 +352,24 @@ impl ManagedCore {
     /// The managed core with its files in `data_dir`, running programs for
     /// real. Makes `state.toml` when there is none. `delay_url` is the page
     /// the nodes of a share-link subscription are tested with.
-    pub fn open(binary: Option<PathBuf>, data_dir: &Path, delay_url: &str) -> Result<Self> {
+    pub fn open(
+        kernel: Kernel,
+        binary: Option<PathBuf>,
+        data_dir: &Path,
+        delay_url: &str,
+    ) -> Result<Self> {
         let runtime_dir = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-        let mut core = Self::with(binary, data_dir, Arc::new(System), runtime_dir)?;
+        let mut core = Self::with(kernel, binary, data_dir, Arc::new(System), runtime_dir)?;
         delay_url.clone_into(&mut core.delay_url);
         core.search_path = env::var_os("PATH");
         core.shipped = env::current_exe()
             .ok()
-            .and_then(|exe| install::shipped_next_to(&exe));
+            .and_then(|exe| install::shipped_next_to(&exe, kernel));
         Ok(core)
     }
 
     fn with(
+        kernel: Kernel,
         binary: Option<PathBuf>,
         data_dir: &Path,
         runner: Arc<dyn Runner>,
@@ -353,6 +385,7 @@ impl ManagedCore {
         let target = Target::current(Os::current(), &*runner);
         Ok(Self {
             paths,
+            kernel,
             binary,
             search_path: None,
             shipped: None,
@@ -392,6 +425,11 @@ impl ManagedCore {
     /// The system the kernel is managed on.
     pub fn os(&self) -> Os {
         self.os
+    }
+
+    /// Which kernel (`mahoro` or `mihomo`) this managed core uses.
+    pub fn kernel(&self) -> Kernel {
+        self.kernel
     }
 
     /// Where the managed kernel's controller listens.
@@ -531,12 +569,12 @@ impl ManagedCore {
 
     /// Where the kernel to run is, whether or not it is there yet:
     /// `[core].binary`; else the one tabby keeps in its data directory; else
-    /// a `mihomo` on `$PATH`; else where tabby would download one to.
+    /// a matching binary on `$PATH`; else where tabby would download one to.
     pub fn binary_path(&self) -> PathBuf {
         if let Some(binary) = &self.binary {
             return binary.clone();
         }
-        let kept = self.paths.bin();
+        let kept = self.paths.bin(self.kernel);
         if kept.is_file() {
             return kept;
         }
@@ -544,19 +582,21 @@ impl ManagedCore {
     }
 
     /// Whether the kernel is not one tabby keeps (`[core].binary`, or a
-    /// `mihomo` on `$PATH`): tabby neither downloads nor replaces it.
+    /// matching binary on `$PATH`): tabby neither downloads nor replaces it.
     pub fn is_user_binary(&self) -> bool {
-        self.binary.is_some() || (!self.paths.bin().is_file() && self.on_path().is_some())
+        self.binary.is_some()
+            || (!self.paths.bin(self.kernel).is_file() && self.on_path().is_some())
     }
 
-    /// The first executable `mihomo` in an absolute directory of `$PATH`.
-    /// Relative entries are skipped: they name the working directory,
-    /// which is not where an installed kernel is.
+    /// The first executable matching [`Self::kernel`] in an absolute directory
+    /// of `$PATH`. Relative entries are skipped: they name the working
+    /// directory, which is not where an installed kernel is.
     fn on_path(&self) -> Option<PathBuf> {
         use std::os::unix::fs::PermissionsExt;
+        let name = self.kernel.name();
         env::split_paths(self.search_path.as_ref()?)
             .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join("mihomo"))
+            .map(|dir| dir.join(name))
             .find(|candidate| {
                 candidate
                     .metadata()
@@ -571,6 +611,7 @@ impl ManagedCore {
             Ok(path)
         } else {
             Err(CoreError::NoBinary {
+                kernel: self.kernel,
                 path: self.binary.clone(),
             })
         }

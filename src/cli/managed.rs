@@ -62,6 +62,7 @@ impl Core {
                 let (running, tun_authorized) = tokio::join!(core.alive(), core.tun_authorized());
                 json!({
                     "initialized": true,
+                    "kind": core.kernel(),
                     "running": running,
                     "binary": core.binary().ok(),
                     "tun_authorized": tun_authorized,

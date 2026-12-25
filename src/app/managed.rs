@@ -10,8 +10,8 @@ use super::{
 };
 use crate::{
     core::{
-        CoreError, DownloadSettings, Graphical, ManagedCore, Persist, Release, Route, RuleEdit,
-        Step, SystemProxy, Upgrade, proxy_url, shown_proxy,
+        CoreError, DownloadSettings, Graphical, Kernel, ManagedCore, Persist, Release, Route,
+        RuleEdit, Step, SystemProxy, Upgrade, proxy_url, shown_proxy,
     },
     os::Os,
     ui::text::core_reason,
@@ -133,6 +133,11 @@ impl App {
         self.profiles.core.clone()
     }
 
+    fn managed_kernel(&self) -> Kernel {
+        self.managed_core()
+            .map_or(Kernel::default(), |core| core.kernel())
+    }
+
     /// Runs `work` on the managed core in the background; what it returns
     /// is reported as a [`CoreEvent`].
     pub(super) fn spawn_core<F, Fut>(&self, work: F)
@@ -212,7 +217,7 @@ impl App {
             }
             // Nothing downloaded yet: look up what there is to download, and
             // ask before downloading it.
-            CoreEvent::Started(Err(CoreError::NoBinary { path: None })) => {
+            CoreEvent::Started(Err(CoreError::NoBinary { path: None, .. })) => {
                 self.core_phase = Some(CorePhase::Starting(Step::CheckingRelease));
                 self.spawn_core(|core, _| async move {
                     CoreEvent::Release(core.latest_release().await)
@@ -225,19 +230,24 @@ impl App {
                 self.core_phase = Some(CorePhase::Failed(err));
             }
             CoreEvent::Release(Ok(release)) => {
+                let kernel = self.managed_kernel();
                 // Until the question is answered the page says there is no
                 // kernel; `r` asks again after a `n`.
-                self.core_phase = Some(CorePhase::Failed(CoreError::NoBinary { path: None }));
-                self.ask_install(release, false);
+                self.core_phase = Some(CorePhase::Failed(CoreError::NoBinary {
+                    kernel,
+                    path: None,
+                }));
+                self.ask_install(kernel, release, false);
             }
             CoreEvent::Installed(Ok(())) => self.begin_core(),
             CoreEvent::UpgradeChecked(result) => {
                 self.changing.remove(&Setting::UpgradeCore);
+                let kernel = self.managed_kernel();
                 match result {
                     Ok(Upgrade::Current(version)) => {
                         self.toast(ToastKind::Success, format!("已是最新（{version}）"));
                     }
-                    Ok(Upgrade::Available(release)) => self.ask_install(release, true),
+                    Ok(Upgrade::Available(release)) => self.ask_install(kernel, release, true),
                     Err(err) => {
                         let reason = core_reason(&err);
                         self.toast(ToastKind::Error, format!("检查更新失败：{reason}"));
@@ -789,8 +799,12 @@ impl App {
     }
 
     /// The question that goes before a download of the kernel.
-    fn ask_install(&mut self, release: Release, upgrade: bool) {
-        self.pending = Some(Confirm::InstallCore { release, upgrade });
+    fn ask_install(&mut self, kernel: Kernel, release: Release, upgrade: bool) {
+        self.pending = Some(Confirm::InstallCore {
+            kernel,
+            release,
+            upgrade,
+        });
         self.overlay = Some(Overlay::Confirm);
         self.dirty = true;
     }

@@ -57,11 +57,31 @@ impl ManagedCore {
             .map(|arg| word(arg))
             .collect();
         format!(
-            "[Unit]\nDescription=mihomo, run by tabby\n\n\
+            "[Unit]\nDescription={}, run by tabby\n\n\
              [Service]\nExecStart={}\nRestart=on-failure\nRestartSec=2\n\n\
              [Install]\nWantedBy=default.target\n",
+            self.kernel.name(),
             command.join(" ")
         )
+    }
+
+    /// Keeps an installed login-start systemd unit pointing at `binary` when
+    /// `[core].kind` or `[core].binary` changes.
+    pub(super) async fn sync_login_unit(
+        &self,
+        binary: &Path,
+        action: Action,
+    ) -> Result<(), CoreError> {
+        let Some(path) = self.unit_path().filter(|path| path.exists()) else {
+            return Ok(());
+        };
+        let wanted = self.unit_text(binary);
+        if fs::read_to_string(&path).is_ok_and(|current| current == wanted) {
+            return Ok(());
+        }
+        fs::write(&path, wanted).map_err(|err| CoreError::io("cannot write the unit file", err))?;
+        self.exec_checked(action, Cmd::new("systemctl", ["--user", "daemon-reload"]))
+            .await
     }
 
     /// Turns the login start on or off.
@@ -196,7 +216,7 @@ mod tests {
         );
         let recorder = manager(true);
         let core = core_at(&dir, port, &recorder, true);
-        let binary = dir.join("mihomo");
+        let binary = dir.join("mahoro");
         assert!(core.supports_session_jobs().await);
         assert!(!core.login_start_enabled());
 
@@ -208,7 +228,7 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "[Unit]\nDescription=mihomo, run by tabby\n\n\
+                "[Unit]\nDescription=mahoro, run by tabby\n\n\
                  [Service]\nExecStart=\"{}\" \"-d\" \"{}\" \"-f\" \"{}\"\nRestart=on-failure\nRestartSec=2\n\n\
                  [Install]\nWantedBy=default.target\n",
                 binary.display(),
@@ -299,7 +319,14 @@ mod tests {
         core.ensure_running(|_| {}).await.unwrap();
 
         assert_eq!(recorder.runs("systemd-run"), Vec::<String>::new());
-        assert!(units_of(&recorder).contains(&format!("start {}", crate::core::testing::UNIT)));
+        let units = units_of(&recorder);
+        assert!(units.contains(&"daemon-reload".to_owned()), "{units:?}");
+        assert!(units.contains(&format!("start {}", crate::core::testing::UNIT)));
+        assert!(
+            fs::read_to_string(&unit)
+                .unwrap()
+                .contains(&dir.join("mahoro").display().to_string())
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

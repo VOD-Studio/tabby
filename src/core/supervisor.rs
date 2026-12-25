@@ -189,6 +189,7 @@ impl ManagedCore {
         match self.mode().await {
             // Set to start at login: the unit is there to be started.
             Mode::Systemd if self.login_start_enabled() => {
+                self.sync_login_unit(binary, Action::Start).await?;
                 self.exec_checked(
                     Action::Start,
                     Cmd::new("systemctl", ["--user", "start", self.state.unit.as_str()]),
@@ -240,6 +241,9 @@ impl ManagedCore {
     pub(super) async fn relaunch(&self, binary: &Path) -> Result<(), CoreError> {
         match self.mode().await {
             Mode::Systemd if self.status().await.running() => {
+                if self.login_start_enabled() {
+                    self.sync_login_unit(binary, Action::Restart).await?;
+                }
                 self.exec_checked(
                     Action::Restart,
                     Cmd::new("systemctl", ["--user", "restart", self.state.unit.as_str()]),

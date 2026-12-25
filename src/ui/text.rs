@@ -44,8 +44,10 @@ pub fn detail(err: &ApiError) -> Option<&str> {
 /// up.
 pub fn core_title(err: &CoreError) -> String {
     match err {
-        CoreError::NoBinary { path: Some(path) } => format!("找不到内核 {}", path.display()),
-        CoreError::NoBinary { path: None } => "没有找到 mihomo".to_owned(),
+        CoreError::NoBinary {
+            path: Some(path), ..
+        } => format!("找不到内核 {}", path.display()),
+        CoreError::NoBinary { kernel, path: None } => format!("没有找到 {}", kernel.name()),
         CoreError::PortTaken(port) => format!("端口 {port} 已被其他程序占用"),
         CoreError::StartFailed { .. } => "内核启动失败".to_owned(),
         CoreError::Command { action, .. } => match action {
@@ -87,8 +89,8 @@ pub fn core_title(err: &CoreError) -> String {
 pub fn core_detail(err: &CoreError) -> Vec<String> {
     let lines = |text: &str| text.lines().map(str::to_owned).collect();
     match err {
-        CoreError::NoBinary { path: None } => vec!["tabby 还没有下载内核".to_owned()],
-        CoreError::NoBinary { path: Some(_) } => {
+        CoreError::NoBinary { path: None, .. } => vec!["tabby 还没有下载内核".to_owned()],
+        CoreError::NoBinary { path: Some(_), .. } => {
             vec!["请检查 config.toml 的 [core] 里 binary 指定的路径".to_owned()]
         }
         CoreError::PortTaken(_) => vec!["控制器端口被别的程序占用，托管内核用不了它".to_owned()],

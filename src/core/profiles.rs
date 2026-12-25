@@ -1257,7 +1257,7 @@ mod tests {
             "{agent}"
         );
         // The kernel was asked to check it, with its own home directory.
-        let checks = recorder.runs(dir.join("mihomo").to_str().unwrap());
+        let checks = recorder.runs(dir.join("mahoro").to_str().unwrap());
         assert_eq!(checks.len(), 1);
         assert!(checks[0].starts_with(&format!("-t -d {}", dir.join("core/home").display())));
         fs::remove_dir_all(dir).unwrap();
@@ -1312,7 +1312,7 @@ mod tests {
         assert!(profile.contains("generate_204"), "{profile}");
         assert!(config_of(&dir).starts_with(&profile));
         // The text was refused as a config first, the wrapper then accepted.
-        assert_eq!(recorder.runs(dir.join("mihomo").to_str().unwrap()).len(), 2);
+        assert_eq!(recorder.runs(dir.join("mahoro").to_str().unwrap()).len(), 2);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1396,7 +1396,7 @@ mod tests {
         let server = serve(SUB, &[("subscription-userinfo", "download=5")]).await;
         let first = core.import_url(&url(&server), None, |_| {}).await.unwrap();
         let running = first.store.subscriptions[0].id.clone();
-        let spare = core.import_file(&dir.join("mihomo"), None).await;
+        let spare = core.import_file(&dir.join("mahoro"), None).await;
         // (The test kernel script is not a config.)
         assert!(matches!(spare, Err(CoreError::Invalid(_))));
         let other = dir.join("other.yaml");
@@ -1554,7 +1554,10 @@ mod tests {
 
         let err = core.import_file(&file, None).await.unwrap_err();
 
-        assert!(matches!(err, CoreError::NoBinary { path: None }), "{err:?}");
+        assert!(
+            matches!(err, CoreError::NoBinary { path: None, .. }),
+            "{err:?}"
+        );
         assert_eq!(core.subscriptions().unwrap(), Store::default());
         fs::remove_dir_all(dir).unwrap();
     }

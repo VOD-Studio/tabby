@@ -176,10 +176,11 @@ fn core_in(
         fs::create_dir_all(runtime.join("systemd")).unwrap();
         fs::write(runtime.join("systemd/private"), "").unwrap();
     }
-    let binary = dir.join("mihomo");
+    let binary = dir.join(Kernel::default().name());
     fs::write(&binary, "#!/bin/sh\nwhile :; do sleep 1; done\n").unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
     let mut core = ManagedCore::with(
+        Kernel::default(),
         user_binary.then_some(binary),
         dir,
         Arc::new(Arc::clone(recorder)),
@@ -318,7 +319,8 @@ pub(crate) fn units_of(recorder: &Recorder) -> Vec<String> {
 }
 
 pub(crate) const TAG: &str = "v1.2.3";
-pub(crate) const ASSET: &str = "mihomo-linux-amd64-v1-v1.2.3.gz";
+pub(crate) const ASSET: &str = "mahoro-linux-amd64-v1-musl-v1.2.3.gz";
+pub(crate) const MIHOMO_ASSET: &str = "mihomo-linux-amd64-v1-v1.2.3.gz";
 pub(crate) const KERNEL: &[u8] = b"#!/bin/sh\necho kernel\n";
 
 pub(crate) fn gzip(bytes: &[u8]) -> Vec<u8> {
@@ -344,26 +346,39 @@ pub(crate) async fn release_server(
     digest: Option<String>,
     served: Vec<u8>,
 ) -> wiremock::MockServer {
+    release_server_for(Kernel::default(), digest, served).await
+}
+
+/// Like [`release_server`], serving releases for `kernel`.
+pub(crate) async fn release_server_for(
+    kernel: Kernel,
+    digest: Option<String>,
+    served: Vec<u8>,
+) -> wiremock::MockServer {
     use wiremock::{
         Mock, ResponseTemplate,
         matchers::{method, path},
     };
     let mock = wiremock::MockServer::start().await;
+    let asset = match kernel {
+        Kernel::Mahoro => ASSET,
+        Kernel::Mihomo => MIHOMO_ASSET,
+    };
     let release = serde_json::json!({
         "tag_name": TAG,
         "assets": [{
-            "name": ASSET,
-            "browser_download_url": format!("{}/dl/{ASSET}", mock.uri()),
+            "name": asset,
+            "browser_download_url": format!("{}/dl/{asset}", mock.uri()),
             "digest": digest,
         }],
     });
     Mock::given(method("GET"))
-        .and(path(super::install::LATEST_PATH))
+        .and(path(super::install::latest_path(kernel)))
         .respond_with(ResponseTemplate::new(200).set_body_json(release))
         .mount(&mock)
         .await;
     Mock::given(method("GET"))
-        .and(path(format!("/dl/{ASSET}")))
+        .and(path(format!("/dl/{asset}")))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(served))
         .mount(&mock)
         .await;

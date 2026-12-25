@@ -15,7 +15,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::{
-    Action, CoreError, ManagedCore, Probe, Step,
+    Action, CoreError, Kernel, ManagedCore, Probe, Step,
     runner::{Cmd, Runner},
 };
 use crate::os::Os;
@@ -23,7 +23,15 @@ use crate::os::Os;
 /// Where the releases of the kernel are looked up.
 pub const API_BASE: &str = "https://api.github.com";
 
-pub(super) const LATEST_PATH: &str = "/repos/MetaCubeX/mihomo/releases/latest";
+pub(super) const MAHORO_LATEST_PATH: &str = "/repos/VOD-Studio/mahoro/releases/latest";
+pub(super) const MIHOMO_LATEST_PATH: &str = "/repos/MetaCubeX/mihomo/releases/latest";
+
+pub(super) fn latest_path(kernel: Kernel) -> &'static str {
+    match kernel {
+        Kernel::Mahoro => MAHORO_LATEST_PATH,
+        Kernel::Mihomo => MIHOMO_LATEST_PATH,
+    }
+}
 
 /// A release of the kernel, as GitHub lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -44,11 +52,19 @@ pub struct Asset {
     pub digest: Option<String>,
 }
 
-/// The newest release.
-pub async fn latest(http: &reqwest::Client, api_base: &str) -> Result<Release, CoreError> {
+/// The newest release of `kernel`.
+pub async fn latest(
+    http: &reqwest::Client,
+    api_base: &str,
+    kernel: Kernel,
+) -> Result<Release, CoreError> {
     let failed = |err: reqwest::Error| CoreError::Release(describe(&err));
     let response = http
-        .get(format!("{}{LATEST_PATH}", api_base.trim_end_matches('/')))
+        .get(format!(
+            "{}{}",
+            api_base.trim_end_matches('/'),
+            latest_path(kernel)
+        ))
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
         .send()
         .await
@@ -79,9 +95,14 @@ pub(super) fn describe(err: &reqwest::Error) -> String {
 }
 
 /// Where a release of tabby that ships a kernel puts it, given where tabby
-/// itself is: `<prefix>/lib/tabby/mihomo` for `<prefix>/bin/tabby`.
-pub fn shipped_next_to(exe: &Path) -> Option<PathBuf> {
-    Some(exe.parent()?.parent()?.join("lib/tabby/mihomo"))
+/// itself is: `<prefix>/lib/tabby/<kernel>` for `<prefix>/bin/tabby`.
+pub fn shipped_next_to(exe: &Path, kernel: Kernel) -> Option<PathBuf> {
+    Some(
+        exe.parent()?
+            .parent()?
+            .join("lib/tabby")
+            .join(kernel.name()),
+    )
 }
 
 /// What tells one copy of the shipped kernel from another without reading
@@ -92,11 +113,11 @@ fn fingerprint(path: &Path) -> Option<String> {
     Some(format!("{} {}", meta.len(), written.as_nanos()))
 }
 
-/// Copies `shipped` over `kept` in one step, through `kept.new`.
+/// Copies `shipped` over `kept` in one step, through `<kept>.new`.
 fn copy_in(shipped: &Path, kept: &Path) -> io::Result<()> {
     let dir = kept.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
-    let new = dir.join("mihomo.new");
+    let new = kept.with_extension("new");
     let result = fs::copy(shipped, &new)
         .and_then(|_| {
             use std::os::unix::fs::PermissionsExt;
@@ -208,11 +229,13 @@ impl Target {
         }
     }
 
-    /// The file names that hold the kernel for this machine in release
-    /// `tag`, best first. The `amd64-compatible` build is left out: the
-    /// build script says its name goes away. So are the darwin builds made
-    /// with an older Go (`-go120`, …), for systems older than tabby's.
-    fn asset_names(&self, tag: &str) -> Vec<String> {
+    /// The file names that hold `kernel` for this machine in release `tag`,
+    /// best first.
+    ///
+    /// For mihomo, `amd64-compatible` and older-Go darwin builds (`-go120`, …)
+    /// are left out. For mahoro on Linux, static `-musl` builds come first so
+    /// the kernel runs on any glibc version, falling back to the glibc build.
+    fn asset_names(&self, kernel: Kernel, tag: &str) -> Vec<String> {
         let os = match self.os {
             Os::Linux => "linux",
             Os::Macos => "darwin",
@@ -221,21 +244,39 @@ impl Target {
             "x86_64" if self.translated => "aarch64",
             arch => arch,
         };
-        match arch {
-            "x86_64" => (1..=amd64_level(&self.flags))
+        match (kernel, self.os, arch) {
+            (Kernel::Mahoro, Os::Linux, "x86_64") => vec![
+                format!("mahoro-linux-amd64-v1-musl-{tag}.gz"),
+                format!("mahoro-linux-amd64-v1-{tag}.gz"),
+            ],
+            (Kernel::Mahoro, Os::Linux, "aarch64") => vec![
+                format!("mahoro-linux-arm64-musl-{tag}.gz"),
+                format!("mahoro-linux-arm64-{tag}.gz"),
+            ],
+            (Kernel::Mahoro, Os::Macos, "x86_64") => {
+                vec![format!("mahoro-darwin-amd64-v1-{tag}.gz")]
+            }
+            (Kernel::Mahoro, Os::Macos, "aarch64") => {
+                vec![format!("mahoro-darwin-arm64-{tag}.gz")]
+            }
+            (Kernel::Mihomo, _, "x86_64") => (1..=amd64_level(&self.flags))
                 .rev()
                 .map(|level| format!("mihomo-{os}-amd64-v{level}-{tag}.gz"))
                 .collect(),
-            "aarch64" => vec![format!("mihomo-{os}-arm64-{tag}.gz")],
+            (Kernel::Mihomo, _, "aarch64") => vec![format!("mihomo-{os}-arm64-{tag}.gz")],
             _ => vec![],
         }
     }
 }
 
 /// The file of `release` to download for `target`.
-pub fn choose<'a>(release: &'a Release, target: &Target) -> Result<&'a Asset, CoreError> {
+pub fn choose<'a>(
+    release: &'a Release,
+    target: &Target,
+    kernel: Kernel,
+) -> Result<&'a Asset, CoreError> {
     target
-        .asset_names(&release.tag)
+        .asset_names(kernel, &release.tag)
         .iter()
         .find_map(|name| release.assets.iter().find(|asset| asset.name == *name))
         .ok_or_else(|| CoreError::NoAsset {
@@ -351,7 +392,7 @@ impl ManagedCore {
         let Some(mark) = fingerprint(&shipped) else {
             return Ok(());
         };
-        let (kept, record) = (self.paths.bin(), self.paths.seeded());
+        let (kept, record) = (self.paths.bin(self.kernel), self.paths.seeded(self.kernel));
         if kept.is_file() {
             match fs::read_to_string(&record) {
                 Ok(copied) if copied == mark => return Ok(()),
@@ -393,7 +434,7 @@ impl ManagedCore {
     pub async fn latest_release(&self) -> Result<Release, CoreError> {
         let mut failure = CoreError::Release("no way to reach the server".to_owned());
         for client in self.routes().await {
-            match latest(&client, &self.release_api).await {
+            match latest(&client, &self.release_api, self.kernel).await {
                 Ok(release) => return Ok(release),
                 Err(err) => failure = err,
             }
@@ -431,13 +472,14 @@ impl ManagedCore {
         progress: impl Fn(Step),
     ) -> Result<(), CoreError> {
         let _guard = self.lock_current().await?;
-        let asset = choose(release, &self.target)?;
-        let bin = self.paths.bin();
+        let asset = choose(release, &self.target, self.kernel)?;
+        let bin = self.paths.bin(self.kernel);
         let dir = bin.parent().unwrap_or(Path::new("."));
         fs::create_dir_all(dir)
             .map_err(|err| CoreError::io("cannot create the bin directory", err))?;
-        let part = dir.join("mihomo.gz.part");
-        let new = dir.join("mihomo.new");
+        let name = self.kernel.name();
+        let part = dir.join(format!("{name}.gz.part"));
+        let new = dir.join(format!("{name}.new"));
         let result = self
             .fetch_and_replace(release, asset, &part, &new, &progress)
             .await;
@@ -485,11 +527,11 @@ impl ManagedCore {
             .and_then(std::convert::identity)
             .map_err(|err| CoreError::io("cannot unpack the kernel", err))?;
         self.verify(new, &release.tag).await?;
-        fs::rename(new, self.paths.bin())
+        fs::rename(new, self.paths.bin(self.kernel))
             .map_err(|err| CoreError::io("cannot put the kernel in place", err))?;
         // A downloaded kernel is not a copy of the shipped one: an update of
         // tabby does not put the shipped one back over it.
-        let _ = fs::remove_file(self.paths.seeded());
+        let _ = fs::remove_file(self.paths.seeded(self.kernel));
         Ok(())
     }
 
@@ -594,7 +636,7 @@ mod tests {
             flags: linux_flags(&cpu(flags)),
             translated: false,
         };
-        choose(&release(names), &target).map(|asset| asset.name.clone())
+        choose(&release(names), &target, Kernel::Mihomo).map(|asset| asset.name.clone())
     }
 
     #[test]
@@ -683,6 +725,60 @@ mod tests {
         assert_eq!(amd64_level(&macos_flags("")), 1);
     }
 
+    const MAHORO_ASSETS: [&str; 10] = [
+        "mahoro-linux-amd64-v1-musl-v1.2.3.gz",
+        "mahoro-linux-amd64-v1-v1.2.3.gz",
+        "mahoro-linux-arm64-musl-v1.2.3.gz",
+        "mahoro-linux-arm64-v1.2.3.gz",
+        "mahoro-darwin-amd64-v1-v1.2.3.gz",
+        "mahoro-darwin-arm64-v1.2.3.gz",
+        "mahoro-linux-amd64-v1.2.3.tar.gz",
+        "mahoro-linux-armv7-musl-low-memory-v1.2.3.gz",
+        "mahoro-windows-amd64-v1-v1.2.3.zip",
+        "SHA256SUMS.txt",
+    ];
+
+    #[test]
+    fn mahoro_prefers_static_musl_on_linux_and_native_darwin_on_mac() {
+        let pick = |os, arch: &str, translated, names: &[&str]| {
+            let target = Target {
+                os,
+                arch: arch.to_owned(),
+                flags: vec![],
+                translated,
+            };
+            choose(&release(names), &target, Kernel::Mahoro)
+                .unwrap()
+                .name
+                .clone()
+        };
+        assert_eq!(
+            pick(Os::Linux, "x86_64", false, &MAHORO_ASSETS),
+            "mahoro-linux-amd64-v1-musl-v1.2.3.gz"
+        );
+        // Without a musl asset, Linux falls back to the glibc build.
+        assert_eq!(
+            pick(Os::Linux, "x86_64", false, &MAHORO_ASSETS[1..]),
+            "mahoro-linux-amd64-v1-v1.2.3.gz"
+        );
+        assert_eq!(
+            pick(Os::Linux, "aarch64", false, &MAHORO_ASSETS),
+            "mahoro-linux-arm64-musl-v1.2.3.gz"
+        );
+        assert_eq!(
+            pick(Os::Macos, "x86_64", false, &MAHORO_ASSETS),
+            "mahoro-darwin-amd64-v1-v1.2.3.gz"
+        );
+        assert_eq!(
+            pick(Os::Macos, "aarch64", false, &MAHORO_ASSETS),
+            "mahoro-darwin-arm64-v1.2.3.gz"
+        );
+        assert_eq!(
+            pick(Os::Macos, "x86_64", true, &MAHORO_ASSETS),
+            "mahoro-darwin-arm64-v1.2.3.gz"
+        );
+    }
+
     #[test]
     fn a_mac_gets_the_darwin_build_of_its_cpu_and_rosetta_the_native_one() {
         let target = |arch: &str, flags: &str, translated| Target {
@@ -691,7 +787,12 @@ mod tests {
             flags: macos_flags(flags),
             translated,
         };
-        let pick = |target: &Target| choose(&release(&DARWIN), target).unwrap().name.clone();
+        let pick = |target: &Target| {
+            choose(&release(&DARWIN), target, Kernel::Mihomo)
+                .unwrap()
+                .name
+                .clone()
+        };
         assert_eq!(
             pick(&target("x86_64", SYSCTL_V3, false)),
             "mihomo-darwin-amd64-v3-v1.2.3.gz"
@@ -730,6 +831,10 @@ mod tests {
         assert_eq!(
             version_of("Mihomo Meta v1.19.33 linux amd64 with go1.26.10 Wed Oct 21\n"),
             Some("v1.19.33")
+        );
+        assert_eq!(
+            version_of("Mahoro v1.19.35 linux amd64 with rustc 1.100.1 2026-12-22T08:08:51Z\n"),
+            Some("v1.19.35")
         );
         assert_eq!(version_of("Mihomo Meta alpha-g1234 linux"), None);
         assert_eq!(version_of("vendor v2.0.0"), Some("v2.0.0"));
@@ -770,13 +875,13 @@ mod tests {
 
     /// Puts a kernel of content `old` where tabby keeps its own.
     fn installed(dir: &Path, old: &str) -> std::path::PathBuf {
-        let bin = dir.join("core/bin/mihomo");
+        let bin = dir.join("core/bin/mahoro");
         fs::create_dir_all(bin.parent().unwrap()).unwrap();
         fs::write(&bin, old).unwrap();
         bin
     }
 
-    const SAYS_TAG: &str = "Mihomo Meta v1.2.3 linux amd64 with go1.26\n";
+    const SAYS_TAG: &str = "Mahoro v1.2.3 linux amd64 with rustc 1.100.1\n";
 
     #[tokio::test]
     async fn a_release_is_downloaded_checked_unpacked_and_put_in_place() {
@@ -792,7 +897,7 @@ mod tests {
             .await
             .unwrap();
 
-        let bin = dir.join("core/bin/mihomo");
+        let bin = dir.join("core/bin/mahoro");
         assert_eq!(fs::read(&bin).unwrap(), KERNEL);
         assert_eq!(
             fs::metadata(&bin).unwrap().permissions().mode() & 0o777,
@@ -806,7 +911,7 @@ mod tests {
         assert_eq!(
             (calls[0].program.as_str(), calls[0].args.as_slice()),
             (
-                dir.join("core/bin/mihomo.new").to_str().unwrap(),
+                dir.join("core/bin/mahoro.new").to_str().unwrap(),
                 ["-v".to_owned()].as_slice()
             )
         );
@@ -894,7 +999,7 @@ mod tests {
         let dir = scratch("install-limit");
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path(LATEST_PATH))
+            .and(path(MAHORO_LATEST_PATH))
             .respond_with(
                 ResponseTemplate::new(403)
                     .set_body_json(serde_json::json!({"message": "API rate limit exceeded"})),
@@ -939,8 +1044,8 @@ mod tests {
 
     /// Ships a kernel of content `content` with the tabby whose core is in
     /// `dir`.
-    fn ship(dir: &Path, content: &str) -> PathBuf {
-        let shipped = shipped_next_to(&dir.join("prefix/bin/tabby")).unwrap();
+    fn ship(dir: &Path, kernel: Kernel, content: &str) -> PathBuf {
+        let shipped = shipped_next_to(&dir.join("prefix/bin/tabby"), kernel).unwrap();
         fs::create_dir_all(shipped.parent().unwrap()).unwrap();
         fs::write(&shipped, content).unwrap();
         shipped
@@ -951,8 +1056,8 @@ mod tests {
         let dir = scratch("seed");
         let server = server(None, vec![]).await;
         let (mut core, _) = core(&dir, &server, 0, SAYS_TAG);
-        core.shipped = Some(ship(&dir, "v1"));
-        let kept = dir.join("core/bin/mihomo");
+        core.shipped = Some(ship(&dir, Kernel::Mahoro, "v1"));
+        let kept = dir.join("core/bin/mahoro");
 
         core.seed().await.unwrap();
 
@@ -971,7 +1076,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&kept).unwrap(), "authorized");
 
         // A newer tabby ships another one.
-        ship(&dir, "v2, a newer one");
+        ship(&dir, Kernel::Mahoro, "v2, a newer one");
         core.seed().await.unwrap();
         assert_eq!(fs::read_to_string(&kept).unwrap(), "v2, a newer one");
         fs::remove_dir_all(dir).unwrap();
@@ -986,7 +1091,7 @@ mod tests {
 
         // Downloaded before tabby shipped any.
         let kept = installed(&dir, "downloaded");
-        core.shipped = Some(ship(&dir, "v1"));
+        core.shipped = Some(ship(&dir, Kernel::Mahoro, "v1"));
         core.seed().await.unwrap();
         assert_eq!(fs::read_to_string(&kept).unwrap(), "downloaded");
 
@@ -996,7 +1101,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&kept).unwrap(), "v1");
         let release = core.latest_release().await.unwrap();
         core.install(&release, |_| {}).await.unwrap();
-        ship(&dir, "v2, a newer one");
+        ship(&dir, Kernel::Mahoro, "v2, a newer one");
         core.seed().await.unwrap();
 
         assert_eq!(fs::read(&kept).unwrap(), KERNEL);
@@ -1008,15 +1113,36 @@ mod tests {
         let dir = scratch("seed-configured");
         let server = server(None, vec![]).await;
         let (mut core, _) = core(&dir, &server, 0, SAYS_TAG);
-        core.shipped = Some(ship(&dir, "v1"));
-        let own = dir.join("own-mihomo");
+        core.shipped = Some(ship(&dir, Kernel::Mahoro, "v1"));
+        let own = dir.join("own-mahoro");
         fs::write(&own, "mine").unwrap();
         core.binary = Some(own.clone());
 
         core.seed().await.unwrap();
 
-        assert!(!dir.join("core/bin/mihomo").exists());
+        assert!(!dir.join("core/bin/mahoro").exists());
         assert_eq!(core.binary().unwrap(), own);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn mihomo_fallback_downloads_from_mihomo_releases_into_its_own_binary_slot() {
+        let dir = scratch("install-mihomo-fallback");
+        let packed = gzip(KERNEL);
+        let server = testing::release_server_for(
+            Kernel::Mihomo,
+            Some(format!("sha256:{}", sha256(&packed))),
+            packed,
+        )
+        .await;
+        let (mut core, _) = core(&dir, &server, 0, "Mihomo Meta v1.2.3 linux amd64\n");
+        core.kernel = Kernel::Mihomo;
+
+        let release = core.latest_release().await.unwrap();
+        core.install(&release, |_| {}).await.unwrap();
+
+        assert_eq!(fs::read(dir.join("core/bin/mihomo")).unwrap(), KERNEL);
+        assert!(!dir.join("core/bin/mahoro").exists());
         fs::remove_dir_all(dir).unwrap();
     }
 }

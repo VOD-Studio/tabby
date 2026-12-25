@@ -324,7 +324,7 @@ mod tests {
     };
 
     fn binary(dir: &Path) -> String {
-        dir.join("mihomo").to_string_lossy().into_owned()
+        dir.join("mahoro").to_string_lossy().into_owned()
     }
 
     #[test]

@@ -28,7 +28,7 @@ use crate::{
         stream::{Event as StreamEvent, Stream, Streams},
     },
     config::{self, Origin, Profiles, Settings},
-    core::{ManagedCore, Release, SystemProxy},
+    core::{Kernel, ManagedCore, Release, SystemProxy},
     format::natural_cmp,
     os::Os,
     themes::{self, Entry, Picker},
@@ -1939,6 +1939,7 @@ pub enum Confirm {
     /// The kernel to download, on first start (`upgrade` false) or as an
     /// upgrade of the installed one.
     InstallCore {
+        kernel: Kernel,
         release: Release,
         upgrade: bool,
     },
@@ -1994,8 +1995,11 @@ impl Confirm {
             Self::InstallCore {
                 release,
                 upgrade: true,
+                ..
             } => format!("升级内核到 {}？内核会重启。", release.tag),
-            Self::InstallCore { release, .. } => format!("下载 mihomo {}？", release.tag),
+            Self::InstallCore {
+                kernel, release, ..
+            } => format!("下载 {} {}？", kernel.name(), release.tag),
             Self::Change(change) => change.question().to_owned(),
         }
     }
@@ -4337,7 +4341,9 @@ impl App {
             Confirm::AuthorizeTun(_) => self.begin_authorization(),
             Confirm::UpdateSubscriptions { ids, .. } => self.update_subscriptions(ids),
             Confirm::DeleteSubscription { id, .. } => self.delete_subscription(id),
-            Confirm::InstallCore { release, upgrade } => {
+            Confirm::InstallCore {
+                release, upgrade, ..
+            } => {
                 if upgrade {
                     self.upgrade_core(release);
                 } else {
@@ -10595,8 +10601,11 @@ secret = "b-secret"
         let started = AtomicBool::new(running);
         testing::Recorder::new(move |cmd| {
             if cmd.args == ["-v"] {
-                let said = if cmd.program.ends_with("mihomo.new") {
-                    "Mihomo Meta v1.2.3 linux amd64\n"
+                let said = if std::path::Path::new(&cmd.program)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("new"))
+                {
+                    "Mahoro v1.2.3 linux amd64 with rustc 1.100.1\n"
                 } else {
                     installed
                 };
@@ -10645,8 +10654,8 @@ secret = "b-secret"
         // The question is over the page that says there is no kernel.
         let screen = draw(&app);
         assert!(matches!(app.core_phase, Some(CorePhase::Failed(_))));
-        assert!(screen.contains("下载 mihomo v1.2.3？"), "{screen}");
-        assert!(!dir.join("core/bin/mihomo").exists());
+        assert!(screen.contains("下载 mahoro v1.2.3？"), "{screen}");
+        assert!(!dir.join("core/bin/mahoro").exists());
 
         key_press(&mut app, KeyCode::Char('y'));
         assert!(matches!(
@@ -10655,7 +10664,7 @@ secret = "b-secret"
         ));
         pump_until(&mut app, &mut rx, core_up).await;
         assert_eq!(
-            std::fs::read(dir.join("core/bin/mihomo")).unwrap(),
+            std::fs::read(dir.join("core/bin/mahoro")).unwrap(),
             testing::KERNEL
         );
         assert_eq!(recorder.runs("systemd-run").len(), 1);
@@ -10681,7 +10690,7 @@ secret = "b-secret"
         key_press(&mut app, KeyCode::Char('n'));
         assert_eq!(app.overlay, None);
         let screen = draw(&app);
-        assert!(screen.contains("没有找到 mihomo"), "{screen}");
+        assert!(screen.contains("没有找到 mahoro"), "{screen}");
         assert!(screen.contains("tabby 还没有下载内核"), "{screen}");
         // Only the release was looked up; the file was never asked for.
         let requests = server.received_requests().await.unwrap();
@@ -10706,7 +10715,7 @@ secret = "b-secret"
         let port = testing::free_port();
         let server = wiremock::MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/repos/MetaCubeX/mihomo/releases/latest"))
+            .and(path("/repos/VOD-Studio/mahoro/releases/latest"))
             .respond_with(
                 ResponseTemplate::new(403)
                     .set_body_json(serde_json::json!({"message": "API rate limit exceeded"})),
@@ -10763,8 +10772,9 @@ secret = "b-secret"
         let dir = testing::scratch("app-upgrade");
         let port = testing::free_port();
         let server = honest_server().await;
-        let recorder = updating_systemd(port, true, "Mihomo Meta v1.2.2 linux amd64\n");
-        let kept = dir.join("core/bin/mihomo");
+        let recorder =
+            updating_systemd(port, true, "Mahoro v1.2.2 linux amd64 with rustc 1.100.1\n");
+        let kept = dir.join("core/bin/mahoro");
         std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
         std::fs::write(&kept, "old").unwrap();
         let core = Arc::new(testing::core_downloading(
@@ -10802,8 +10812,9 @@ secret = "b-secret"
         let dir = testing::scratch("app-current");
         let port = testing::free_port();
         let server = honest_server().await;
-        let recorder = updating_systemd(port, true, "Mihomo Meta v1.2.3 linux amd64\n");
-        let kept = dir.join("core/bin/mihomo");
+        let recorder =
+            updating_systemd(port, true, "Mahoro v1.2.3 linux amd64 with rustc 1.100.1\n");
+        let kept = dir.join("core/bin/mahoro");
         std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
         std::fs::write(&kept, "kernel").unwrap();
         let core = Arc::new(testing::core_downloading(
@@ -11738,7 +11749,7 @@ secret = "b-secret"
             recorder.runs("pkexec"),
             [format!(
                 "/usr/bin/setcap cap_net_admin,cap_net_bind_service=+ep {}",
-                dir.join("mihomo").display()
+                dir.join("mahoro").display()
             )]
         );
         assert_eq!(recorder.runs("sudo"), Vec::<String>::new());
@@ -11889,7 +11900,7 @@ secret = "b-secret"
                 recorder.runs("sudo"),
                 [format!(
                     "setcap cap_net_admin,cap_net_bind_service=+ep {}",
-                    dir.join("mihomo").display()
+                    dir.join("mahoro").display()
                 )]
             );
             app.finish_terminal(result);

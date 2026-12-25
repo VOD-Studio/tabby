@@ -16,7 +16,7 @@ use ratatui::style::Color;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 use crate::{
-    core::{ManagedCore, files::write_private},
+    core::{Kernel, ManagedCore, files::write_private},
     os::Os,
 };
 
@@ -287,6 +287,8 @@ struct DelayConfig {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct CoreConfig {
+    /// Which kernel tabby manages (`mahoro` by default, or `mihomo`).
+    kind: Kernel,
     /// The kernel to run; unset, tabby uses the one it keeps itself.
     binary: Option<PathBuf>,
 }
@@ -658,7 +660,7 @@ impl Config {
             .clone()
             .filter(|url| !url.is_empty())
             .unwrap_or_else(|| DEFAULT_DELAY_URL.to_owned());
-        ManagedCore::open(core.binary.clone(), dir, &delay_url).map(Some)
+        ManagedCore::open(core.kind, core.binary.clone(), dir, &delay_url).map(Some)
     }
 
     fn named_profile(&self, name: &str) -> Option<Chosen<'_>> {
@@ -1512,6 +1514,27 @@ url = "http://elsewhere:9090"
         .unwrap();
         let err = Config::load(Some(&path)).unwrap_err().to_string();
         assert!(err.contains("`core`") && err.contains("line 4"), "{err}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn core_defaults_to_mahoro_and_accepts_mihomo_fallback() {
+        let dir = scratch("core-kind");
+        let mut default_core: Config = toml::from_str("[core]\n").unwrap();
+        default_core.open_core(Some(&dir)).unwrap();
+        assert_eq!(
+            default_core.managed.as_ref().unwrap().kernel(),
+            Kernel::Mahoro
+        );
+
+        let mut mihomo_core: Config = toml::from_str("[core]\nkind = \"mihomo\"\n").unwrap();
+        mihomo_core.open_core(Some(&dir)).unwrap();
+        assert_eq!(
+            mihomo_core.managed.as_ref().unwrap().kernel(),
+            Kernel::Mihomo
+        );
+
+        assert!(toml::from_str::<Config>("[core]\nkind = \"unknown\"\n").is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 }
