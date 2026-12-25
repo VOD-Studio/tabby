@@ -391,4 +391,51 @@ mod tests {
         assert!(Cli::try_parse_from(["tabby", "connections", "close", "--all", "id"]).is_err());
         assert!(Cli::try_parse_from(["tabby", "connections", "close", "--all"]).is_ok());
     }
+
+    #[tokio::test]
+    async fn dns_set_parses_json_values_and_checks_unknown_keys_first() {
+        use std::os::unix::fs::PermissionsExt;
+
+        async fn command(dirs: &Dirs, args: &[&str]) -> Result<Value> {
+            let cli = Cli::try_parse_from(
+                ["tabby", "core", "dns"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+            .unwrap();
+            execute(cli.command.unwrap(), &cli.overrides, Some(dirs)).await
+        }
+
+        assert!(Cli::try_parse_from(["tabby", "core", "dns", "set", "nameserver", "[1"]).is_err());
+
+        let root = crate::core::testing::scratch("cli-dns-json");
+        let dirs = Dirs {
+            config: root.join("config"),
+            data: root.join("data"),
+            state: root.join("state"),
+        };
+        let binary = root.join("mahoro");
+        fs::write(&binary, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::create_dir_all(&dirs.config).unwrap();
+        fs::write(dirs.config_file(), format!("[core]\nbinary = {binary:?}\n")).unwrap();
+
+        command(&dirs, &["set", "nameserver", r#"["1.1.1.1"]"#])
+            .await
+            .unwrap();
+        command(&dirs, &["set", "ipv6", "true"]).await.unwrap();
+        command(&dirs, &["set", "enhanced-mode", r#""redir-host""#])
+            .await
+            .unwrap();
+        let saved = command(&dirs, &["get"]).await.unwrap();
+        assert_eq!(saved["nameserver"], json!(["1.1.1.1"]));
+        assert_eq!(saved["ipv6"], json!(true));
+        assert_eq!(saved["enhanced-mode"], json!("redir-host"));
+
+        let err = command(&dirs, &["set", "unknown-key", "true"])
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "UNKNOWN_DNS_KEY");
+        fs::remove_dir_all(root).unwrap();
+    }
 }

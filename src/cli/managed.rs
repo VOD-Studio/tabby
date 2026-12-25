@@ -223,19 +223,24 @@ pub enum Dns {
     /// 查看 DNS 覆盖
     Get,
     /// 设置 DNS 键，值使用 JSON
-    Set { key: String, value: Value },
+    Set {
+        key: String,
+        #[arg(value_parser = parse_json)]
+        value: Value,
+    },
     /// 去掉 DNS 键的覆盖
     Unset { key: String },
+}
+
+fn parse_json(text: &str) -> std::result::Result<Value, String> {
+    serde_json::from_str(text).map_err(|err| format!("JSON 值不合法：{err}"))
 }
 
 impl Dns {
     async fn run(self, core: &ManagedCore) -> Result<Value> {
         let (key, value) = match self {
             Self::Get => return Ok(json!(core.settings().dns)),
-            Self::Set { key, value } => {
-                let parsed = dns_value(&key, &value)?;
-                (key, Some(parsed))
-            }
+            Self::Set { key, value } => (key, Some(value)),
             Self::Unset { key } => (key, None),
         };
         if !DNS_KEYS.contains(&key.as_str()) {
@@ -244,8 +249,9 @@ impl Dns {
                 format!("不支持的 DNS 键 {key}"),
             ));
         }
-        let details = json!({ "key": key, "value": value });
-        core.set_dns(&key, value).await?;
+        let parsed = value.as_ref().map(|raw| dns_value(&key, raw)).transpose()?;
+        let details = json!({ "key": key, "value": parsed });
+        core.set_dns(&key, parsed).await?;
         apply_saved(core, details).await
     }
 }
